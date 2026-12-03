@@ -214,8 +214,8 @@ func TestDueSecretChecks(t *testing.T) {
 	if len(due) != 1 || due[0].Name != "API_TOKEN" || due[0].Owner != "u1" {
 		t.Fatalf("due = %+v", due)
 	}
-	if err := st.SetSecretCheckNext(ctx, "u1", "API_TOKEN", now.Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	if moved, err := st.SetSecretCheckNext(ctx, "u1", "API_TOKEN", due[0].Generation, now.Add(time.Hour)); err != nil || !moved {
+		t.Fatalf("moved=%v err=%v", moved, err)
 	}
 	if due, _ := st.DueSecretChecks(ctx, now); len(due) != 0 {
 		t.Fatalf("still due after moving next: %+v", due)
@@ -284,5 +284,30 @@ func TestRecreatedCheckGetsNewGeneration(t *testing.T) {
 	}
 	if _, applied, err := st.RecordSecretCheck(ctx, "u1", "API_TOKEN", first.Generation, CheckOutcome{Result: ResultBadToken, Status: 401, At: time.Now()}); err != nil || applied {
 		t.Fatalf("the old check's result applied=%v err=%v", applied, err)
+	}
+}
+
+// The scheduler moves next_at for the check it loaded; if the settings were
+// saved in between (new interval, new next_at), the stale move is refused.
+func TestSetSecretCheckNextNeedsGeneration(t *testing.T) {
+	st, ctx := openChecks(t)
+	loaded, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now().Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := time.Now().Add(5 * time.Minute).UTC().Truncate(time.Second)
+	if _, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), saved); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := st.SetSecretCheckNext(ctx, "u1", "API_TOKEN", loaded.Generation, time.Now().Add(7*24*time.Hour))
+	if err != nil || moved {
+		t.Fatalf("stale move: moved=%v err=%v", moved, err)
+	}
+	c, _ := st.GetSecretCheck(ctx, "u1", "API_TOKEN")
+	if !c.NextAt.Equal(saved) {
+		t.Fatalf("next_at = %v, want the saved %v", c.NextAt, saved)
+	}
+	if moved, err := st.SetSecretCheckNext(ctx, "u1", "API_TOKEN", c.Generation, saved.Add(time.Hour)); err != nil || !moved {
+		t.Fatalf("current move: moved=%v err=%v", moved, err)
 	}
 }

@@ -210,10 +210,16 @@ func (s *Store) queryChecks(ctx context.Context, query string, args ...any) ([]C
 	return out, rows.Err()
 }
 
-// SetSecretCheckNext sets when the next scheduled check is due.
-func (s *Store) SetSecretCheckNext(ctx context.Context, owner, name string, next time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE secret_checks SET next_at=? WHERE owner_id=? AND name=?`, stamp(next), owner, name)
-	return err
+// SetSecretCheckNext sets when the next scheduled check is due, if the check
+// is still at generation gen. moved is false when it changed in between
+// (new settings bring their own next time) or is gone.
+func (s *Store) SetSecretCheckNext(ctx context.Context, owner, name string, gen int64, next time.Time) (moved bool, err error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE secret_checks SET next_at=? WHERE owner_id=? AND name=? AND generation=?`, stamp(next), owner, name, gen)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // RecordSecretCheck saves a check's outcome and moves the state: passed →

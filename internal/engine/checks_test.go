@@ -378,7 +378,8 @@ func TestCheckOfDeletedSecretStops(t *testing.T) {
 
 func TestSchedulerRunsDueOnce(t *testing.T) {
 	h := newCheckHarness(t)
-	if err := h.st.SetSecretCheckNext(h.ctx, "u1", "API_TOKEN", time.Now().Add(-3*time.Hour-time.Minute)); err != nil {
+	c0, _ := h.st.GetSecretCheck(h.ctx, "u1", "API_TOKEN")
+	if _, err := h.st.SetSecretCheckNext(h.ctx, "u1", "API_TOKEN", c0.Generation, time.Now().Add(-3*time.Hour-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	h.eng.StartChecks()

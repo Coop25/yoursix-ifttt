@@ -92,8 +92,14 @@ func (e *Engine) runDueChecks() {
 	}
 	for _, c := range due {
 		next := nextCheckAt(c.NextAt, time.Duration(c.IntervalSeconds)*time.Second, now)
-		if err := e.store.SetSecretCheckNext(e.ctx, c.Owner, c.Name, next); err != nil {
+		moved, err := e.store.SetSecretCheckNext(e.ctx, c.Owner, c.Name, c.Generation, next)
+		if err != nil {
 			e.log.Error("schedule secret check", "secret", c.Name, "err", err)
+			continue
+		}
+		if !moved {
+			// Saved or removed since it was loaded: its new settings set
+			// their own next time (and saving runs a check).
 			continue
 		}
 		e.RunCheck(c.Owner, c.Name, ReasonSchedule)
