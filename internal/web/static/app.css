@@ -325,8 +325,8 @@ span.progress { display: inline-flex; align-items: center; gap: 4px; font-varian
 .card.clickable:hover { border-color: var(--border-strong); background: color-mix(in srgb, var(--hover) 50%, var(--panel)); }
 .card.is-running.clickable:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
 .card.rule-card { border-left-width: 4px; }
-/* Doubled classes out-rank .card.is-running.clickable:hover (0,4,0), so a
-   running rule keeps its left bar on hover. */
+/* Doubled classes tie .card.is-running.clickable:hover at (0,4,0) and win by
+   coming after it, so a running rule keeps its left bar on hover. Keep them below it. */
 .card.rule-card.enabled.enabled { border-left-color: var(--ok); }
 .card.rule-card.disabled.disabled { border-left-color: var(--border-strong); }
 .card.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
