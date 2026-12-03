@@ -668,6 +668,8 @@
         if (o.result === "bad_token" && before !== "invalid" && cur.onInvalid?.length) {
           // The alert runs like any other run: an invalid secret fails it.
           await runList(e, run, cur.onInvalid, { ...data, __check: false, check: { secret: name, status: o.status, error: o.error, reason, at: o.at } }, 1, true);
+          const failedAlert = run.steps.find((s) => s.onFailure && !s.ok && !s.skipped && s.error);
+          if (failedAlert) run.note += ` Alert failed: ${failedAlert.error}`;
         }
       }
       run.status = o.result === "passed" ? "ok" : "failed";

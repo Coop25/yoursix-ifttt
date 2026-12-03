@@ -254,6 +254,14 @@ func (e *Engine) runCheck(k checkKey, reason string) (stale bool) {
 		note = checkNote(name, before, o, c)
 		if o.Result == store.ResultBadToken && before != store.CheckInvalid && len(c.OnInvalid) > 0 {
 			steps = e.runInvalidAlert(row, runID, c, data, steps, o, reason)
+			// The alert runs only once, so say so when it didn't get through.
+			for _, s := range steps {
+				if s.OnFailure && !s.OK && !s.Skipped && s.Error != "" {
+					note += " Alert failed: " + s.Error
+					e.log.Warn("secret check alert failed", "secret", name, "err", s.Error)
+					break
+				}
+			}
 		}
 	}
 

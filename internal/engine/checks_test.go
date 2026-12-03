@@ -31,35 +31,42 @@ type checkHarness struct {
 	eng     *Engine
 	st      *store.Store
 	sm      *secrets.Manager
-	status  atomic.Int32
-	hits    atomic.Int32
-	alerts  atomic.Int32
-	mu      sync.Mutex
-	gate    chan struct{} // while set, the target waits on it
-	url     string
-	alert   string
-	reqID   int64
-	checkGn int64
+	status  atomic.Int32 // the target's answer, read when a request arrives
+	// ruleStatus, if set, answers rule steps (path /rule) instead of status.
+	ruleStatus  atomic.Int32
+	alertStatus atomic.Int32
+	hits        atomic.Int32
+	alerts      atomic.Int32
+	mu          sync.Mutex
+	gate        chan struct{} // while set, the target waits on it
+	url         string
+	alert       string
+	reqID       int64
 }
 
 func newCheckHarness(t *testing.T) *checkHarness {
 	t.Helper()
 	h := &checkHarness{t: t, ctx: context.Background()}
 	h.status.Store(200)
+	h.alertStatus.Store(http.StatusNoContent)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.hits.Add(1)
+		status := h.status.Load()
+		if rs := h.ruleStatus.Load(); rs != 0 && r.URL.Path == "/rule" {
+			status = rs
+		}
 		h.mu.Lock()
 		gate := h.gate
 		h.mu.Unlock()
 		if gate != nil {
 			<-gate
 		}
-		w.WriteHeader(int(h.status.Load()))
+		w.WriteHeader(int(status))
 	}))
 	t.Cleanup(target.Close)
 	alert := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.alerts.Add(1)
-		w.WriteHeader(http.StatusNoContent)
+		w.WriteHeader(int(h.alertStatus.Load()))
 	}))
 	t.Cleanup(alert.Close)
 	h.url, h.alert = target.URL, alert.URL
@@ -176,7 +183,7 @@ func (h *checkHarness) ruleUsingSecret() rules.Rule {
 	h.t.Helper()
 	v, err := h.st.CreateRule(h.ctx, rules.Rule{Name: "Pan to shop", Enabled: true,
 		Trigger: rules.Trigger{Topics: []string{"device"}, Codes: []string{"vmd"}},
-		Actions: []rules.Action{{Type: rules.ActionHTTP, URL: h.url, Headers: map[string]string{"Authorization": `Bearer {{ secret "API_TOKEN" }}`}}},
+		Actions: []rules.Action{{Type: rules.ActionHTTP, URL: h.url + "/rule", Headers: map[string]string{"Authorization": `Bearer {{ secret "API_TOKEN" }}`}}},
 	}, store.Editor{ID: "u1", Name: "alice"})
 	if err != nil {
 		h.t.Fatal(err)
@@ -449,4 +456,18 @@ func TestNoChecksStartDuringShutdown(t *testing.T) {
 		t.Fatal("the scheduler is still running after Shutdown")
 	}
 	_ = r
+}
+
+// The alert is the only notice that a token died, and it runs once, so a
+// failing alert is said in the run's note.
+func TestFailedAlertIsNoted(t *testing.T) {
+	h := newCheckHarness(t)
+	h.alertStatus.Store(http.StatusInternalServerError)
+	h.status.Store(401)
+	if c := h.check(ReasonCheckNow); c.State != store.CheckInvalid {
+		t.Fatalf("state %s", c.State)
+	}
+	if note := h.lastNote(); !strings.HasPrefix(note, "Marked API_TOKEN invalid (HTTP 401).") || !strings.Contains(note, "Alert failed: discord returned 500") {
+		t.Fatalf("note = %q", note)
+	}
 }
