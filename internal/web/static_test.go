@@ -1,8 +1,9 @@
 package web
 
 import (
-	"io"
+	"io/fs"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -87,22 +88,42 @@ func TestFaviconICORedirects(t *testing.T) {
 // the demo (no CSP) drew them. Styles must go through the CSSOM.
 func TestInlineStylesGoThroughCSSOM(t *testing.T) {
 	srv, _ := newTestServer(t, false)
-	resp, err := http.Get(srv.URL + "/app.js")
+	resp, err := http.Get(srv.URL + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	js := string(body)
+	resp.Body.Close()
 	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self'") {
 		t.Fatalf("CSP changed (%q); revisit this test", csp)
 	}
-	if !strings.Contains(js, `if (k === "style") el.style.cssText = v;`) {
-		t.Fatal(`h() must set its "style" key through el.style.cssText`)
-	}
-	for _, bad := range []string{`setAttribute("style"`, `setAttribute('style'`, `style="`} {
-		if strings.Contains(js, bad) {
-			t.Fatalf("app.js uses %s, which the CSP blocks", bad)
+
+	// A text match for what the CSP blocks: a style attribute inside a tag
+	// (in markup or a JS string), setAttribute(NS) of style, and <style>
+	// elements however they're made. A variable named style doesn't match.
+	inline := regexp.MustCompile("(?i)<[a-z][^>]*?\\sstyle\\s*=|setAttribute\\(\\s*[\"'`]style|setAttributeNS\\([^,]*,\\s*[\"'`]style|<style[\\s/>]|(?:\\bh|createElement(?:NS)?)\\([^)]*?[\"'`]style[.#\"'`]")
+	viaCSSOM := regexp.MustCompile(`k\s*===\s*["']style["']\s*\)\s*\{?\s*el\.style\.cssText\s*=`)
+	pages, sawCSSOM := 0, false
+	err = fs.WalkDir(staticFS, "static", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !(strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".html")) {
+			return err
 		}
+		body, err := staticFS.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		pages++
+		if m := inline.Find(body); m != nil {
+			t.Errorf("%s may set an inline style (text match %q), which the CSP blocks; use h()'s style key or el.style", name, m)
+		}
+		sawCSSOM = sawCSSOM || viaCSSOM.Match(body)
+		return nil
+	})
+	// Whatever file h() lives in, it must route its style key through the
+	// CSSOM: a generic setAttribute(k, v) can't be seen by the match above.
+	if !sawCSSOM {
+		t.Error(`h() must set its "style" key through el.style.cssText`)
+	}
+	if err != nil || pages < 3 {
+		t.Fatalf("walked %d pages: %v", pages, err)
 	}
 }
