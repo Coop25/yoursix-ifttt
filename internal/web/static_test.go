@@ -1,7 +1,7 @@
 package web
 
 import (
-	"io"
+	"io/fs"
 	"net/http"
 	"regexp"
 	"strings"
@@ -88,27 +88,39 @@ func TestFaviconICORedirects(t *testing.T) {
 // the demo (no CSP) drew them. Styles must go through the CSSOM.
 func TestInlineStylesGoThroughCSSOM(t *testing.T) {
 	srv, _ := newTestServer(t, false)
-	// A style attribute in markup or a template string, or set with setAttribute.
-	inline := regexp.MustCompile("\\bstyle\\s*=\\s*[\"'`$]|setAttribute\\(\\s*[\"'`]style")
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self'") {
+		t.Fatalf("CSP changed (%q); revisit this test", csp)
+	}
+
+	// A text match for what the CSP blocks: a style attribute (quoted,
+	// escaped or bare) that isn't part of a longer name like font-style or
+	// el.style, setAttribute(NS) of style, and <style> elements.
+	inline := regexp.MustCompile("(?i)(?:^|[^\\w.$-])style\\s*=\\s*\\\\?[\"'`$\\w]|setAttribute(?:NS)?\\(\\s*(?:null\\s*,\\s*)?[\"'`]style|<style[\\s>]|createElement\\(\\s*[\"'`]style")
 	viaCSSOM := regexp.MustCompile(`k\s*===\s*["']style["']\s*\)\s*\{?\s*el\.style\.cssText\s*=`)
-	for _, p := range []string{"/", "/app.js", "/logic.js"} {
-		resp, err := http.Get(srv.URL + p)
+	pages := 0
+	err = fs.WalkDir(staticFS, "static", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !(strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".html")) {
+			return err
+		}
+		body, err := staticFS.ReadFile(name)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil || resp.StatusCode != http.StatusOK {
-			t.Fatalf("%s: %d %v", p, resp.StatusCode, err)
-		}
-		if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self'") {
-			t.Fatalf("CSP changed (%q); revisit this test", csp)
-		}
+		pages++
 		if m := inline.Find(body); m != nil {
-			t.Fatalf("%s sets a style attribute (%s), which the CSP blocks", p, m)
+			t.Errorf("%s may set an inline style (text match %q), which the CSP blocks; use h()'s style key or el.style", name, m)
 		}
-		if p == "/app.js" && !viaCSSOM.Match(body) {
-			t.Fatal(`h() must set its "style" key through el.style.cssText`)
+		if name == "static/app.js" && !viaCSSOM.Match(body) {
+			t.Error(`h() must set its "style" key through el.style.cssText`)
 		}
+		return nil
+	})
+	if err != nil || pages < 3 {
+		t.Fatalf("walked %d pages: %v", pages, err)
 	}
 }
