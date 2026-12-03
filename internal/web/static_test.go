@@ -3,6 +3,7 @@ package web
 import (
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -87,22 +88,27 @@ func TestFaviconICORedirects(t *testing.T) {
 // the demo (no CSP) drew them. Styles must go through the CSSOM.
 func TestInlineStylesGoThroughCSSOM(t *testing.T) {
 	srv, _ := newTestServer(t, false)
-	resp, err := http.Get(srv.URL + "/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	js := string(body)
-	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self'") {
-		t.Fatalf("CSP changed (%q); revisit this test", csp)
-	}
-	if !strings.Contains(js, `if (k === "style") el.style.cssText = v;`) {
-		t.Fatal(`h() must set its "style" key through el.style.cssText`)
-	}
-	for _, bad := range []string{`setAttribute("style"`, `setAttribute('style'`, `style="`} {
-		if strings.Contains(js, bad) {
-			t.Fatalf("app.js uses %s, which the CSP blocks", bad)
+	// A style attribute in markup or a template string, or set with setAttribute.
+	inline := regexp.MustCompile("\\bstyle\\s*=\\s*[\"'`$]|setAttribute\\(\\s*[\"'`]style")
+	viaCSSOM := regexp.MustCompile(`k\s*===\s*["']style["']\s*\)\s*\{?\s*el\.style\.cssText\s*=`)
+	for _, p := range []string{"/", "/app.js", "/logic.js"} {
+		resp, err := http.Get(srv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d %v", p, resp.StatusCode, err)
+		}
+		if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self'") {
+			t.Fatalf("CSP changed (%q); revisit this test", csp)
+		}
+		if m := inline.Find(body); m != nil {
+			t.Fatalf("%s sets a style attribute (%s), which the CSP blocks", p, m)
+		}
+		if p == "/app.js" && !viaCSSOM.Match(body) {
+			t.Fatal(`h() must set its "style" key through el.style.cssText`)
 		}
 	}
 }
