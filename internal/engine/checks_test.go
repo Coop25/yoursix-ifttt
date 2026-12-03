@@ -535,3 +535,23 @@ func TestDueCheckKeepsScheduleWhenClosing(t *testing.T) {
 		t.Fatalf("next_at %v (was %v), %d checks run", c.NextAt, due, len(h.checkRuns()))
 	}
 }
+
+// A due check whose run is refused after its schedule moved (shutdown began
+// in between) gets its old next time back, so it's still due.
+func TestRefusedDueCheckKeepsSchedule(t *testing.T) {
+	h := newCheckHarness(t)
+	c0, _ := h.st.GetSecretCheck(h.ctx, "u1", "API_TOKEN")
+	due := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
+	if _, err := h.st.SetSecretCheckNext(h.ctx, "u1", "API_TOKEN", c0.Generation, due); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := h.st.GetSecretCheck(h.ctx, "u1", "API_TOKEN")
+	asked := false
+	refuse := func(owner, name, reason string) bool { asked = true; return false }
+	if h.eng.scheduleDue(c, time.Now(), refuse) || !asked {
+		t.Fatalf("scheduleDue went on after the run was refused (asked=%v)", asked)
+	}
+	if got, _ := h.st.GetSecretCheck(h.ctx, "u1", "API_TOKEN"); !got.NextAt.Equal(due) {
+		t.Fatalf("next_at %v, want it back at %v", got.NextAt, due)
+	}
+}

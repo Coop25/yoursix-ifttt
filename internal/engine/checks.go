@@ -91,28 +91,35 @@ func (e *Engine) runDueChecks() {
 		return
 	}
 	for _, c := range due {
-		if e.isClosing() {
+		if e.isClosing() || !e.scheduleDue(c, now, e.RunCheck) {
 			return // left due, so it runs after the restart
 		}
-		next := nextCheckAt(c.NextAt, time.Duration(c.IntervalSeconds)*time.Second, now)
-		moved, err := e.store.SetSecretCheckNext(e.ctx, c.Owner, c.Name, c.Generation, next)
-		if err != nil {
-			e.log.Error("schedule secret check", "secret", c.Name, "err", err)
-			continue
-		}
-		if !moved {
-			// Saved or removed since it was loaded: its new settings set
-			// their own next time (and saving runs a check).
-			continue
-		}
-		if !e.RunCheck(c.Owner, c.Name, ReasonSchedule) {
-			// Shutting down after all: put it back so it's still due.
-			if _, err := e.store.SetSecretCheckNext(context.Background(), c.Owner, c.Name, c.Generation, c.NextAt); err != nil {
-				e.log.Error("unschedule secret check", "secret", c.Name, "err", err)
-			}
-			return
-		}
 	}
+}
+
+// scheduleDue moves due check c's next time on an interval and starts it
+// with run. If run refuses (shutting down), it puts the next time back so
+// the check is still due, and reports false.
+func (e *Engine) scheduleDue(c store.CheckView, now time.Time, run func(owner, name, reason string) bool) bool {
+	next := nextCheckAt(c.NextAt, time.Duration(c.IntervalSeconds)*time.Second, now)
+	moved, err := e.store.SetSecretCheckNext(e.ctx, c.Owner, c.Name, c.Generation, next)
+	if err != nil {
+		e.log.Error("schedule secret check", "secret", c.Name, "err", err)
+		return true
+	}
+	if !moved {
+		// Saved or removed since it was loaded: its new settings set their
+		// own next time (and saving runs a check).
+		return true
+	}
+	if run(c.Owner, c.Name, ReasonSchedule) {
+		return true
+	}
+	// Background: e.ctx may already be cancelled by Shutdown's deadline.
+	if _, err := e.store.SetSecretCheckNext(context.Background(), c.Owner, c.Name, c.Generation, c.NextAt); err != nil {
+		e.log.Error("unschedule secret check", "secret", c.Name, "err", err)
+	}
+	return false
 }
 
 func (e *Engine) isClosing() bool {
