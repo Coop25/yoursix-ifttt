@@ -148,7 +148,15 @@ func requestUsers(ctx context.Context, q querier) (map[int64][]RuleRef, error) {
 		// AllActions()[0] is the saved action itself, never a request.
 		addUses(sr.AllActions()[1:], RuleRef{ID: sr.ID, Name: sr.Name, Kind: RefKindAction})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// One connection: these rows must be closed before the next query.
+	rows.Close()
+	if err := checkUsers(ctx, q, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func prepareRequest(sr *rules.SavedRequest) (params, req []byte, err error) {
@@ -231,11 +239,14 @@ func (s *Store) UpdateRequest(ctx context.Context, sr rules.SavedRequest, by Edi
 type ErrInUse struct{ Rules []RuleRef }
 
 func (e ErrInUse) Error() string {
-	var ruleNames, actionNames []string
+	var ruleNames, actionNames, checkNames []string
 	for _, r := range e.Rules {
-		if r.Kind == RefKindAction {
+		switch r.Kind {
+		case RefKindAction:
 			actionNames = append(actionNames, r.Name)
-		} else {
+		case RefKindCheck:
+			checkNames = append(checkNames, r.Name)
+		default:
 			ruleNames = append(ruleNames, r.Name)
 		}
 	}
@@ -245,6 +256,9 @@ func (e ErrInUse) Error() string {
 	}
 	if len(actionNames) > 0 {
 		parts = append(parts, fmt.Sprintf("%d saved wait(s): %v", len(actionNames), actionNames))
+	}
+	if len(checkNames) > 0 {
+		parts = append(parts, fmt.Sprintf("%d secret check(s): %v", len(checkNames), checkNames))
 	}
 	return fmt.Sprintf("still used by %s; remove it from them first", strings.Join(parts, " and "))
 }

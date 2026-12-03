@@ -143,10 +143,11 @@ var addedColumns = []struct{ table, column, def string }{
 	{"runs", "current_json", "TEXT NOT NULL DEFAULT ''"},
 	{"rules", "schedule_id", "INTEGER NOT NULL DEFAULT 0"},
 	{"rules", "on_failure_json", "TEXT NOT NULL DEFAULT ''"},
+	{"runs", "note", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
-	if _, err := db.Exec(schema + schedulesSchema); err != nil {
+	if _, err := db.Exec(schema + schedulesSchema + checksSchema); err != nil {
 		return err
 	}
 	for _, c := range addedColumns {
@@ -498,6 +499,9 @@ type RunView struct {
 	TotalSteps int `json:"totalSteps"`
 	// Current is the step in progress, while the run is running.
 	Current *StepInProgress `json:"current,omitempty"`
+	// Note is one line about what the run did, e.g. what a secret check
+	// did to its secret.
+	Note string `json:"note,omitempty"`
 }
 
 // StepInProgress describes the action a running rule is on. ElapsedMs and
@@ -713,7 +717,7 @@ func (s *Store) runsBetween(ctx context.Context, lo, hi int64) ([]RunView, error
 	return scanRuns(rows)
 }
 
-const runCols = `id, event_row, rule_id, rule_name, status, started_at, finished_at, steps_json, total_steps, current_json`
+const runCols = `id, event_row, rule_id, rule_name, status, started_at, finished_at, steps_json, total_steps, current_json, note`
 
 func scanRuns(rows *sql.Rows) ([]RunView, error) {
 	out := []RunView{}
@@ -724,7 +728,7 @@ func scanRuns(rows *sql.Rows) ([]RunView, error) {
 			started, finished sql.NullString
 			steps, current    string
 		)
-		if err := rows.Scan(&r.ID, &r.EventRow, &r.RuleID, &r.RuleName, &r.Status, &started, &finished, &steps, &r.TotalSteps, &current); err != nil {
+		if err := rows.Scan(&r.ID, &r.EventRow, &r.RuleID, &r.RuleName, &r.Status, &started, &finished, &steps, &r.TotalSteps, &current, &r.Note); err != nil {
 			return nil, err
 		}
 		r.StartedAt = parseTime(started)

@@ -15,6 +15,8 @@ type SecretMeta struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 	// UsedBy lists rules owned by the same admin that reference this secret.
 	UsedBy []string `json:"usedBy"`
+	// Check is the secret's check, if it has one.
+	Check *CheckView `json:"check,omitempty"`
 }
 
 func (s *Store) ListSecrets(ctx context.Context, ownerID string) ([]SecretMeta, error) {
@@ -37,17 +39,41 @@ func (s *Store) ListSecrets(ctx context.Context, ownerID string) ([]SecretMeta, 
 		m.UsedBy = []string{}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// One connection: these rows must be closed before the next query.
+	rows.Close()
+	checks, err := s.queryChecks(ctx, `SELECT `+checkCols+` FROM secret_checks WHERE owner_id=?`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range checks {
+		for j := range out {
+			if out[j].Name == checks[i].Name {
+				out[j].Check = &checks[i]
+			}
+		}
+	}
+	return out, nil
 }
 
-// PutSecret creates or replaces ownerID's secret.
+// PutSecret creates or replaces ownerID's secret. A new value makes its
+// check's state unchecked again, and any check already running stale.
 func (s *Store) PutSecret(ctx context.Context, ownerID, ownerName, name string, ciphertext []byte) error {
 	ts := now()
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO secrets (owner_id, owner_name, name, ciphertext, created_at, updated_at) VALUES (?,?,?,?,?,?)
-		 ON CONFLICT(owner_id, name) DO UPDATE SET ciphertext=excluded.ciphertext, owner_name=excluded.owner_name, updated_at=excluded.updated_at`,
-		ownerID, ownerName, name, ciphertext, ts, ts)
-	return err
+	return s.inTx(ctx, func(q querier) error {
+		if _, err := q.ExecContext(ctx,
+			`INSERT INTO secrets (owner_id, owner_name, name, ciphertext, created_at, updated_at) VALUES (?,?,?,?,?,?)
+			 ON CONFLICT(owner_id, name) DO UPDATE SET ciphertext=excluded.ciphertext, owner_name=excluded.owner_name, updated_at=excluded.updated_at`,
+			ownerID, ownerName, name, ciphertext, ts, ts); err != nil {
+			return err
+		}
+		_, err := q.ExecContext(ctx,
+			`UPDATE secret_checks SET state=?, state_at=NULL, state_status=0, state_error='', generation=generation+1 WHERE owner_id=? AND name=?`,
+			CheckUnchecked, ownerID, name)
+		return err
+	})
 }
 
 func (s *Store) DeleteSecret(ctx context.Context, ownerID, name string) error {

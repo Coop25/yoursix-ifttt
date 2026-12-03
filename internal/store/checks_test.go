@@ -1,0 +1,265 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"yoursix-ifttt/internal/rules"
+	"yoursix-ifttt/internal/yoursix"
+)
+
+func openChecks(t *testing.T) (*Store, context.Context) {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+	for _, n := range []string{"API_TOKEN", "OTHER"} {
+		if err := st.PutSecret(ctx, "u1", "alice", n, []byte("sealed")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st, ctx
+}
+
+func insertTestEvent(t *testing.T, st *Store) (int64, yoursix.Event) {
+	t.Helper()
+	ev := yoursix.Sample(yoursix.TopicDevice, "vmd")
+	ev.EventID = ""
+	row, _, err := st.InsertEvent(context.Background(), ev, []byte(`{}`), "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row, ev
+}
+
+func testCheck() rules.SecretCheck {
+	return rules.SecretCheck{IntervalSeconds: 3600, RequestID: 7, Params: map[string]string{"host": "a"}, BadStatuses: []int{401, 403},
+		OnInvalid: []rules.Action{{Type: rules.ActionDiscord, Message: "{{ .check.secret }} died"}}}
+}
+
+func TestSecretCheckCRUD(t *testing.T) {
+	st, ctx := openChecks(t)
+	next := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	v, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.State != CheckUnchecked || v.Name != "API_TOKEN" || v.RequestID != 7 || v.Params["host"] != "a" ||
+		!slices.Equal(v.BadStatuses, []int{401, 403}) || len(v.OnInvalid) != 1 || !v.NextAt.Equal(next) {
+		t.Fatalf("put = %+v", v)
+	}
+	got, err := st.GetSecretCheck(ctx, "u1", "API_TOKEN")
+	if err != nil || got.Generation != v.Generation || got.Owner != "u1" {
+		t.Fatalf("get = %+v, %v", got, err)
+	}
+	if _, err := st.GetSecretCheck(ctx, "u2", "API_TOKEN"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other owner's check: %v", err)
+	}
+
+	// Updating keeps the state but bumps the generation.
+	if _, _, err := st.RecordSecretCheck(ctx, "u1", "API_TOKEN", got.Generation, CheckOutcome{Result: ResultPassed, Status: 200, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	c := testCheck()
+	c.IntervalSeconds = 7200
+	v2, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", c, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2.State != CheckValid || v2.Generation != v.Generation+1 || v2.IntervalSeconds != 7200 {
+		t.Fatalf("update = %+v", v2)
+	}
+
+	list, err := st.ListSecrets(ctx, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range list {
+		if (m.Name == "API_TOKEN") != (m.Check != nil) {
+			t.Fatalf("%s check = %+v", m.Name, m.Check)
+		}
+	}
+
+	if err := st.DeleteSecretCheck(ctx, "u1", "API_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetSecretCheck(ctx, "u1", "API_TOKEN"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after delete: %v", err)
+	}
+	if err := st.DeleteSecretCheck(ctx, "u1", "API_TOKEN"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete: %v", err)
+	}
+
+	// Deleting the secret deletes its check.
+	if _, err := st.PutSecretCheck(ctx, "u1", "OTHER", testCheck(), next); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteSecret(ctx, "u1", "OTHER"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetSecretCheck(ctx, "u1", "OTHER"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("check outlived its secret: %v", err)
+	}
+}
+
+func TestPutSecretCheckNeedsSecret(t *testing.T) {
+	st, ctx := openChecks(t)
+	if _, err := st.PutSecretCheck(ctx, "u1", "MISSING", testCheck(), time.Now()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("check on a missing secret: %v", err)
+	}
+}
+
+func TestRecordSecretCheckTransitions(t *testing.T) {
+	st, ctx := openChecks(t)
+	v, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)
+	rec := func(o CheckOutcome) (string, bool) {
+		t.Helper()
+		before, applied, err := st.RecordSecretCheck(ctx, "u1", "API_TOKEN", v.Generation, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return before, applied
+	}
+	get := func() CheckView {
+		t.Helper()
+		c, err := st.GetSecretCheck(ctx, "u1", "API_TOKEN")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	if before, applied := rec(CheckOutcome{Result: ResultPassed, Status: 200, EventRow: 5, At: at}); before != CheckUnchecked || !applied {
+		t.Fatalf("passed: before=%q applied=%v", before, applied)
+	}
+	if c := get(); c.State != CheckValid || c.LastResult != ResultPassed || c.LastStatus != 200 || c.LastEventRow != 5 || c.LastAt == nil {
+		t.Fatalf("after pass: %+v", c)
+	}
+
+	if before, _ := rec(CheckOutcome{Result: ResultBadToken, Status: 401, Error: "unexpected status 401", At: at}); before != CheckValid {
+		t.Fatalf("bad token: before=%q", before)
+	}
+	c := get()
+	if c.State != CheckInvalid || c.StateStatus != 401 || c.StateError != "unexpected status 401" || c.StateAt == nil || !c.StateAt.Equal(at) {
+		t.Fatalf("after bad token: %+v", c)
+	}
+
+	if before, _ := rec(CheckOutcome{Result: ResultCouldntCheck, Status: 502, Error: "unexpected status 502", At: at.Add(time.Hour)}); before != CheckInvalid {
+		t.Fatalf("couldn't check: before=%q", before)
+	}
+	c = get()
+	if c.State != CheckInvalid || c.StateStatus != 401 || c.LastResult != ResultCouldntCheck || c.LastStatus != 502 {
+		t.Fatalf("couldn't check changed the state: %+v", c)
+	}
+
+	// A result from before the value or the settings changed is dropped.
+	if _, applied, err := st.RecordSecretCheck(ctx, "u1", "API_TOKEN", v.Generation-1, CheckOutcome{Result: ResultPassed, At: at}); err != nil || applied {
+		t.Fatalf("stale result applied=%v err=%v", applied, err)
+	}
+	if get().State != CheckInvalid {
+		t.Fatal("stale result changed the state")
+	}
+	// A check that no longer exists records nothing.
+	if _, applied, err := st.RecordSecretCheck(ctx, "u1", "OTHER", 0, CheckOutcome{Result: ResultPassed, At: at}); err != nil || applied {
+		t.Fatalf("missing check applied=%v err=%v", applied, err)
+	}
+}
+
+func TestPutSecretResetsCheck(t *testing.T) {
+	st, ctx := openChecks(t)
+	v, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.RecordSecretCheck(ctx, "u1", "API_TOKEN", v.Generation, CheckOutcome{Result: ResultBadToken, Status: 401, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSecret(ctx, "u1", "alice", "API_TOKEN", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.GetSecretCheck(ctx, "u1", "API_TOKEN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.State != CheckUnchecked || c.StateStatus != 0 || c.StateAt != nil || c.Generation != v.Generation+1 {
+		t.Fatalf("after replacing the value: %+v", c)
+	}
+}
+
+func TestDueSecretChecks(t *testing.T) {
+	st, ctx := openChecks(t)
+	now := time.Now()
+	if _, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutSecretCheck(ctx, "u1", "OTHER", testCheck(), now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	due, err := st.DueSecretChecks(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].Name != "API_TOKEN" || due[0].Owner != "u1" {
+		t.Fatalf("due = %+v", due)
+	}
+	if err := st.SetSecretCheckNext(ctx, "u1", "API_TOKEN", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if due, _ := st.DueSecretChecks(ctx, now); len(due) != 0 {
+		t.Fatalf("still due after moving next: %+v", due)
+	}
+}
+
+func TestRunNote(t *testing.T) {
+	st, ctx := openChecks(t)
+	row, _ := insertTestEvent(t, st)
+	runID, err := st.StartRun(ctx, row, rules.Rule{Name: "Secret check: API_TOKEN"}, RunRunning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRunNote(ctx, runID, "API_TOKEN is valid."); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.GetRun(ctx, runID)
+	if err != nil || r.Note != "API_TOKEN is valid." {
+		t.Fatalf("run = %+v, %v", r, err)
+	}
+}
+
+func TestSavedActionUsedByCheck(t *testing.T) {
+	st, ctx := openChecks(t)
+	by := Editor{ID: "u1", Name: "alice"}
+	sr, err := st.CreateRequest(ctx, rules.SavedRequest{Name: "Who am I", Request: rules.Action{Type: rules.ActionHTTP, URL: `http://x/{{ secret "API_TOKEN" }}`}}, by)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testCheck()
+	c.RequestID = sr.ID
+	if _, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", c, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	err = st.DeleteRequest(ctx, sr.ID, by)
+	var inUse ErrInUse
+	if !errors.As(err, &inUse) || !strings.Contains(err.Error(), "secret check") {
+		t.Fatalf("delete in use: %v", err)
+	}
+	got, err := st.GetRequest(ctx, sr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(got.UsedBy, func(r RuleRef) bool { return r.Name == "Check on API_TOKEN" && r.Kind == RefKindCheck }) {
+		t.Fatalf("usedBy = %+v", got.UsedBy)
+	}
+}
