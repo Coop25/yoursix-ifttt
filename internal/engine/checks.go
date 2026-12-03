@@ -91,6 +91,9 @@ func (e *Engine) runDueChecks() {
 		return
 	}
 	for _, c := range due {
+		if e.isClosing() {
+			return // left due, so it runs after the restart
+		}
 		next := nextCheckAt(c.NextAt, time.Duration(c.IntervalSeconds)*time.Second, now)
 		moved, err := e.store.SetSecretCheckNext(e.ctx, c.Owner, c.Name, c.Generation, next)
 		if err != nil {
@@ -102,30 +105,43 @@ func (e *Engine) runDueChecks() {
 			// their own next time (and saving runs a check).
 			continue
 		}
-		e.RunCheck(c.Owner, c.Name, ReasonSchedule)
+		if !e.RunCheck(c.Owner, c.Name, ReasonSchedule) {
+			// Shutting down after all: put it back so it's still due.
+			if _, err := e.store.SetSecretCheckNext(context.Background(), c.Owner, c.Name, c.Generation, c.NextAt); err != nil {
+				e.log.Error("unschedule secret check", "secret", c.Name, "err", err)
+			}
+			return
+		}
 	}
+}
+
+func (e *Engine) isClosing() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.closing
 }
 
 // RunCheck starts a check of owner's secret name in the background. Only
 // one check of a secret runs at a time: another request while one runs is
 // dropped, except a new value or new settings, which make the running
-// check's result stale and queue a fresh check after it.
-func (e *Engine) RunCheck(owner, name, reason string) {
+// check's result stale and queue a fresh check after it. It reports false
+// only when the engine is shutting down and won't check it at all.
+func (e *Engine) RunCheck(owner, name, reason string) bool {
 	if e.ctx.Err() != nil {
-		return
+		return false
 	}
 	k := checkKey{owner, name}
 	e.mu.Lock()
 	if e.closing {
 		e.mu.Unlock()
-		return
+		return false
 	}
 	if f, ok := e.checking[k]; ok {
 		if reason == ReasonSaved || reason == ReasonReplaced {
 			f.rerun = reason
 		}
 		e.mu.Unlock()
-		return
+		return true
 	}
 	f := &checkFlight{}
 	e.checking[k] = f
@@ -149,6 +165,7 @@ func (e *Engine) RunCheck(owner, name, reason string) {
 			reason = next
 		}
 	}()
+	return true
 }
 
 // checksInFlight is how many secrets are being checked.

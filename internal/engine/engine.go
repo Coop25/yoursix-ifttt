@@ -485,7 +485,12 @@ func (e *Engine) Shutdown(ctx context.Context) {
 	e.mu.Unlock()
 	if stop != nil && !already {
 		close(stop)
-		<-stopped
+		select {
+		case <-stopped:
+		case <-ctx.Done():
+			e.cancel() // unblocks the scheduler's store calls
+			<-stopped
+		}
 	}
 	done := make(chan struct{})
 	go func() {

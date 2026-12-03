@@ -26,12 +26,12 @@ import (
 // "Who am I" that sends it to a target whose status the test sets, and a
 // check on API_TOKEN that runs that action and alerts a second target.
 type checkHarness struct {
-	t       *testing.T
-	ctx     context.Context
-	eng     *Engine
-	st      *store.Store
-	sm      *secrets.Manager
-	status  atomic.Int32 // the target's answer, read when a request arrives
+	t      *testing.T
+	ctx    context.Context
+	eng    *Engine
+	st     *store.Store
+	sm     *secrets.Manager
+	status atomic.Int32 // the target's answer, read when a request arrives
 	// ruleStatus, if set, answers rule steps (path /rule) instead of status.
 	ruleStatus  atomic.Int32
 	alertStatus atomic.Int32
@@ -446,7 +446,7 @@ func TestCheckEventNeverDispatched(t *testing.T) {
 func TestNoChecksStartDuringShutdown(t *testing.T) {
 	h := newCheckHarness(t)
 	h.eng.StartChecks()
-	r := h.ruleUsingSecret()
+	h.ruleUsingSecret()
 	h.hold() // the rule's step waits, so Shutdown has a run to wait for
 	ev := yoursix.Sample(yoursix.TopicDevice, "vmd")
 	ev.EventID = ""
@@ -476,7 +476,6 @@ func TestNoChecksStartDuringShutdown(t *testing.T) {
 	default:
 		t.Fatal("the scheduler is still running after Shutdown")
 	}
-	_ = r
 }
 
 // The alert is the only notice that a token died, and it runs once, so a
@@ -515,5 +514,24 @@ func TestCheckOfActionResavedByAnotherAdmin(t *testing.T) {
 	}
 	if note := h.lastNote(); !strings.HasPrefix(note, "Couldn't check: ") || !strings.HasSuffix(note, "API_TOKEN unchanged.") {
 		t.Fatalf("note = %q", note)
+	}
+}
+
+// A due check found while shutting down isn't run, so its schedule must not
+// move either, or it would wait a whole interval after the restart.
+func TestDueCheckKeepsScheduleWhenClosing(t *testing.T) {
+	h := newCheckHarness(t)
+	c0, _ := h.st.GetSecretCheck(h.ctx, "u1", "API_TOKEN")
+	due := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
+	if _, err := h.st.SetSecretCheckNext(h.ctx, "u1", "API_TOKEN", c0.Generation, due); err != nil {
+		t.Fatal(err)
+	}
+	h.eng.mu.Lock()
+	h.eng.closing = true
+	h.eng.mu.Unlock()
+	h.eng.runDueChecks()
+	c, _ := h.st.GetSecretCheck(h.ctx, "u1", "API_TOKEN")
+	if !c.NextAt.Equal(due) || len(h.checkRuns()) != 0 {
+		t.Fatalf("next_at %v (was %v), %d checks run", c.NextAt, due, len(h.checkRuns()))
 	}
 }
