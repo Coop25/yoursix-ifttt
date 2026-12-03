@@ -337,6 +337,10 @@ func (s *Server) handleReplayEvent(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, err)
 		return
 	}
+	if store.IsCheckEvent(stored.Topic, stored.Code) {
+		writeError(w, http.StatusBadRequest, "secret checks can't be replayed through rules")
+		return
+	}
 	s.simulate(w, r, stored.Payload)
 }
 

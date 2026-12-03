@@ -98,6 +98,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/secrets", admin(s.handleListSecrets))
 	mux.Handle("PUT /api/secrets/{name}", admin(s.handlePutSecret))
 	mux.Handle("DELETE /api/secrets/{name}", admin(s.handleDeleteSecret))
+	mux.Handle("PUT /api/secrets/{name}/check", admin(s.handlePutSecretCheck))
+	mux.Handle("DELETE /api/secrets/{name}/check", admin(s.handleDeleteSecretCheck))
+	mux.Handle("POST /api/secrets/{name}/check/run", admin(s.handleRunSecretCheck))
 
 	// UI (static; all data comes from the gated API). Public, like the files
 	// themselves, so a stale login page can be refreshed too; POST plus the
