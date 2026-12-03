@@ -135,13 +135,30 @@ func (m *Manager) Available(ctx context.Context, ownerID, name string) (bool, er
 }
 
 // LookupFor resolves secrets for a run of a rule last saved by ownerID.
-// The owner's stored secrets win over env secrets with the same name.
+// The owner's stored secrets win over env secrets with the same name. A
+// stored secret its check marked invalid fails, so a step using it stops
+// before anything is sent.
 func (m *Manager) LookupFor(ctx context.Context, ownerID string) actions.SecretLookup {
+	return m.lookup(ctx, ownerID, false)
+}
+
+// LookupForCheck is LookupFor for a secret check's own run, which must use
+// the value even while the secret is marked invalid, or it could never pass.
+func (m *Manager) LookupForCheck(ctx context.Context, ownerID string) actions.SecretLookup {
+	return m.lookup(ctx, ownerID, true)
+}
+
+func (m *Manager) lookup(ctx context.Context, ownerID string, ignoreInvalid bool) actions.SecretLookup {
 	return func(name string) (string, error) {
 		if ownerID != "" && m.Enabled() {
 			ct, err := m.store.SecretCiphertext(ctx, ownerID, name)
 			switch {
 			case err == nil:
+				if !ignoreInvalid {
+					if err := m.checkValid(ctx, ownerID, name); err != nil {
+						return "", err
+					}
+				}
 				return m.box.Open(ownerID, name, ct)
 			case !errors.Is(err, store.ErrNotFound):
 				return "", err
@@ -152,6 +169,30 @@ func (m *Manager) LookupFor(ctx context.Context, ownerID string) actions.SecretL
 		}
 		return "", fmt.Errorf("secret %q is not available to this rule (it runs with the secrets of whoever last saved it)", name)
 	}
+}
+
+// checkValid fails when ownerID's secret name has a check that marked it
+// invalid.
+func (m *Manager) checkValid(ctx context.Context, ownerID, name string) error {
+	c, err := m.store.GetSecretCheck(ctx, ownerID, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if c.State != store.CheckInvalid {
+		return nil
+	}
+	when := "an unknown time"
+	if c.StateAt != nil {
+		when = c.StateAt.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	status := ""
+	if c.StateStatus != 0 {
+		status = fmt.Sprintf(" (HTTP %d)", c.StateStatus)
+	}
+	return fmt.Errorf("secret %s was marked invalid by its check at %s%s: replace it on the Secrets tab", name, when, status)
 }
 
 // CheckRule verifies every secret the actions reference is usable by

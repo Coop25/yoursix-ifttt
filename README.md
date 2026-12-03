@@ -57,11 +57,11 @@ The schedule editor combines every time window into one weekly view and points o
   <img alt="History tab with an edit to a rule expanded: a line diff showing a longer delay, an added saved action and a shorter cooldown" src="docs/screenshots/history-light.png">
 </picture>
 
-**Secrets.** Encrypted, write-only, and private to each admin.
+**Secrets.** Encrypted, write-only, and private to each admin. A secret such as an API token can have a [check](#checks) that tests it on a timer and marks it invalid when it stops working.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/secrets-dark.png">
-  <img alt="Secrets tab listing secret names and the rules that use them, with no values shown" src="docs/screenshots/secrets-light.png">
+  <img alt="Secrets tab listing secret names, the rules that use them and their checks: one token valid, one marked invalid after an HTTP 401, with no values shown" src="docs/screenshots/secrets-light.png">
 </picture>
 
 **Setup.** Shows the webhook URL to paste into YourSix, and lets you simulate any event.
@@ -92,7 +92,7 @@ A rule has an **If** part, a list of **Then** actions, and an optional cooldown.
 | `discord` | Posts a message and/or rich embeds to a Discord webhook (see below). |
 | `request` | Runs a **saved action** (see below) with values for its parameters. |
 
-By default a failing action stops the rule. Set `continueOnError` on an action to keep going after it fails.
+By default a failing action stops the rule. Set `continueOnError` on an action to keep going after it fails. A step that uses a secret its [check](#checks) marked invalid fails before sending anything.
 
 **If something goes wrong** (`"onFailure": [...]`): actions to run after a step fails, e.g. a Discord alert or a saved action. They run once, after the rule's own actions, and only for a failure that stopped the rule: a step set to continue on error that fails doesn't trigger them. Their templates also see `{{ .failure.step }}` (the failed step's name), `{{ .failure.stepNumber }}` and `{{ .failure.error }}`. Their results appear in the run under *If anything fails*; the run still counts as failed.
 
@@ -201,6 +201,33 @@ The **Secrets** tab (admins only) stores credentials such as camera passwords:
 - **Masked in history:** values used in a run are masked (`••••••`) in the run history if they show up in a URL, response or error. Values shorter than 4 characters aren't masked.
 
 `Y6IFTTT_SECRET_*` environment variables still work as operator-wide secrets that any admin's rules can use. A stored secret with the same name takes precedence. Without `Y6IFTTT_SECRETS_KEY`, the Secrets tab is disabled and only env secrets work.
+
+#### Checks
+
+A token can expire or be revoked, and you'd otherwise only find out when a rule using it fails. A **check** tests a stored secret on a timer. Click **Add check** next to it on the Secrets tab:
+
+- **Check every:** 5 minutes to 7 days.
+- **Run:** one of your saved actions that sends this secret, such as a `GET` to the service's "who am I" endpoint with `Authorization: Bearer {{ secret "API_TOKEN" }}`. Waits can't be used, and parameter values can't use `{{ secret }}`.
+- **Token is bad when:** the HTTP statuses that mean the token is bad, `400, 401, 403` by default. Only 4xx statuses are allowed: a server error says the service is in trouble, not that the token is bad.
+- **If it goes invalid:** Discord messages or saved actions to run as an alert. Their templates also see `{{ .check.secret }}`, `{{ .check.status }}`, `{{ .check.error }}`, `{{ .check.reason }}` and `{{ .check.at }}`.
+
+Each check ends in one of three ways:
+
+- **Passed:** the secret is **valid**.
+- **A bad-token status:** the secret is marked **invalid**, and the alert runs. It runs once, when the secret becomes invalid, not on every check after that.
+- **Anything else** (a timeout, a refused connection, a 5xx, a status not on the list): **couldn't check**. The secret keeps its state and no alert runs.
+
+While a secret is invalid, any step that uses it fails before sending anything, with an error saying when it was marked invalid. A rule's **If something goes wrong** still runs. The check itself still sends the real value, so a later passing check, or replacing the value, makes it valid again.
+
+Checks run:
+
+- On the timer. A check that's overdue after a restart runs once, then every interval after that.
+- When you click **Check now**, save the check, or replace the secret's value.
+- Straight away when a rule step that used the secret gets one of its bad-token statuses (at most once every 5 minutes per secret). The timer keeps its own schedule.
+
+If the value or the settings change while a check is running, that check's result is thrown away and it runs again. Each check is recorded in the Events log as `secret:check` (*Secret check · NAME*), with the result and what it did to the secret. Search for `secret:NAME` to find a secret's checks. Check entries can't be replayed through rules.
+
+Only a secret's owner can see or change its check's settings, and only stored secrets can have one. Check results are recorded in the Events log, which everyone with access can see, the same as rule runs, with secret values masked. A saved action used by a check can't be deleted; its "Used by" list shows *Check on NAME by OWNER*, since only the owner can change the check. API: `PUT /api/secrets/{name}/check` (`{"intervalSeconds", "requestId", "params", "badStatuses", "onInvalid"}`), `DELETE /api/secrets/{name}/check`, `POST /api/secrets/{name}/check/run`. `GET /api/secrets` includes each secret's `check`.
 
 **Key handling:** if you lose or change the key, stored secrets can't be decrypted and must be re-entered. Back up `.env` separately from the data volume.
 

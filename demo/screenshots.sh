@@ -30,7 +30,7 @@ if command -v cygpath >/dev/null 2>&1; then page=$(cygpath -m "$page"); out=$(cy
 page=$(printf "%s" "$page" | sed "s/ /%20/g")
 
 # name:height (CSS pixels) for each shot.
-for spec in rules:860 events:880 editor:1560 actions:900 schedules:760 schedule-editor:1180 history:960 secrets:560 setup:820; do
+for spec in rules:860 events:880 editor:1560 actions:900 schedules:760 schedule-editor:1180 history:960 secrets:720 setup:820; do
   name=${spec%%:*}
   height=${spec#*:}
   for theme in light dark; do

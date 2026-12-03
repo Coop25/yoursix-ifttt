@@ -106,6 +106,7 @@ func serve(log *slog.Logger) error {
 	sm := secrets.NewManager(box, st)
 
 	eng := engine.New(st, actions.NewRunner(cfg.DiscordWebhook, version), sm, log)
+	eng.StartChecks()
 	webSrv := web.New(cfg, st, eng, sm, log, version)
 	srv := &http.Server{
 		Addr:              cfg.Addr,

@@ -165,7 +165,10 @@ function showTab(tab) {
   if (tab === "schedules") loadSchedules();
   if (tab === "history") loadHistory();
   if (tab === "setup") loadSetup();
-  if (tab === "secrets") loadSecrets();
+  if (tab === "secrets") {
+    startLive();
+    loadSecrets();
+  }
 }
 
 // ---------- rules ----------
@@ -346,11 +349,14 @@ async function pollRun(title, start, total, note = "") {
   }
 }
 
-function renderSteps(steps) {
+// isCheckEvent reports whether a stored event records a secret check.
+const isCheckEvent = (ev) => ev.topic === "secret" && ev.code === "check";
+
+function renderSteps(steps, failureLabel = "If anything fails") {
   if (!steps || !steps.length) return h("p.muted", {}, "No steps recorded.");
   const firstFailureStep = steps.findIndex((s) => s.onFailure);
   return h("div", {}, steps.map((s, i) => [
-    i === firstFailureStep ? h("div.step-group", {}, "If anything fails") : null,
+    i === firstFailureStep ? h("div.step-group", {}, failureLabel) : null,
     h("div.step" + (s.skipped ? ".skipped" : s.ok ? ".ok" : ".bad"), {},
       h("div.step-title", {}, h("strong", {}, `${s.index + 1}. ${s.name || ACTION_LABELS[s.type] || s.type}`), " ",
         s.skipped ? h("span.badge", {}, "skipped") : h(`span.badge.${s.ok ? "ok" : "failed"}`, {}, s.ok ? "ok" : "failed"),
@@ -1594,8 +1600,9 @@ function setLiveStatus(status) {
   pill.title = status === "live" ? "New events and rule results appear here as they happen." : "Not receiving live updates right now; use Refresh.";
 }
 
-// Tabs that show live data: the event log, and rules' running state.
-const liveTabs = ["rules", "events"];
+// Tabs that show live data: the event log, rules' running state, and the
+// results of secret checks.
+const liveTabs = ["rules", "events", "secrets"];
 const currentTab = () => ($("#tabs button.active") || {}).dataset?.tab;
 
 function startLive() {
@@ -1618,6 +1625,10 @@ function startLive() {
       const ev = stampEvent(JSON.parse(m.data));
       if (!$("#view-events").classList.contains("hidden")) upsertEvent(ev);
       if (!$("#view-rules").classList.contains("hidden")) applyRuleActivity(ev);
+      // A finished check changes its secret's state; an open check editor
+      // isn't redrawn under the person using it.
+      if (isCheckEvent(ev) && !$("#view-secrets").classList.contains("hidden") && !$("#secrets-body .check-editor-row")
+        && ev.runs.every((r) => r.status !== "running")) loadSecrets();
     } catch {
       // ignore a malformed message
     }
@@ -1653,15 +1664,18 @@ const skipReason = {
 async function fillEventDetail(row, id) {
   const ev = await api("GET", `/api/events/${id}`);
   stampEvent(ev);
+  const check = isCheckEvent(ev);
   const cell = h("td", { colspan: 5 },
     ev.runs.map((r) => h("div.run", {},
       h("h3", {}, r.ruleName, " ", h(`span.badge.${r.status}`, {}, r.status)),
+      r.note ? h("p.run-note", {}, r.note) : null,
       skipReason[r.status] ? h("p.muted", {}, skipReason[r.status]) : [
         r.status === "running" ? runProgress(r) : null,
-        r.steps.length || r.status !== "running" ? renderSteps(r.steps) : null,
+        r.steps.length || r.status !== "running" ? renderSteps(r.steps, check ? "If it goes invalid" : undefined) : null,
       ])),
     h("details", {}, h("summary", {}, "Payload"), h("pre", {}, JSON.stringify(ev.payload, null, 2))),
-    h("div.row", {}, matrixLink(ev, "Open in Matrix ↗"), isAdmin() ? h("button.btn.small", {
+    // A secret check is recorded like an event but never goes through rules.
+    h("div.row", {}, matrixLink(ev, "Open in Matrix ↗"), isAdmin() && !check ? h("button.btn.small", {
       onclick: async (evt) => {
         evt.stopPropagation();
         const btn = evt.currentTarget;
@@ -1769,16 +1783,29 @@ async function loadSecrets() {
   }
   const body = $("#secrets-body");
   if (!res.secrets.length) {
-    body.replaceChildren(h("tr", {}, h("td.empty", { colspan: 4 }, "No secrets yet.")));
+    body.replaceChildren(h("tr", {}, h("td.empty", { colspan: 5 }, "No secrets yet.")));
     return;
   }
+  const secretName = (s) => encodeURIComponent(s.name);
   body.replaceChildren(...res.secrets.map((s) => h("tr", {},
     h("td", {}, h("code", {}, s.name)),
     h("td", {}, s.usedBy.length ? s.usedBy.map((n) => h("span.badge", {}, n)) : h("span.muted.small", {}, "unused")),
+    h("td", {}, checkCell(s)),
     h("td.muted.small", { title: fmtTime(s.updatedAt) }, ago(s.updatedAt)),
-    h("td", {},
+    h("td.secret-actions", {}, h("div.secret-buttons", {},
       h("button.btn.small", { onclick: () => { $("#secret-name").value = s.name; $("#secret-value").focus(); } }, "Replace"),
-      " ",
+      s.check ? h("button.btn.small", {
+        onclick: async (e) => {
+          const btn = e.currentTarget;
+          try {
+            await api("POST", `/api/secrets/${secretName(s)}/check/run`);
+            flashButton(btn, "Checking…", "copied");
+          } catch (ex) {
+            await infoDialog("Check failed to start", ex.message);
+          }
+        },
+      }, "Check now") : null,
+      h("button.btn.small", { onclick: (e) => openCheckEditor(s, e.currentTarget.closest("tr")) }, s.check ? "Edit check" : "Add check"),
       h("button.btn.small.danger", {
         onclick: async () => {
           const yes = await confirmDialog({
@@ -1792,8 +1819,128 @@ async function loadSecrets() {
           loadSecrets();
         },
       }, "Delete"),
-    ),
+    )),
   )));
+}
+
+// checkCell is a secret's check at a glance: its state, the last result,
+// and when the next scheduled check is due.
+function checkCell(s) {
+  const c = s.check;
+  if (!c) return h("span.muted.small", {}, "no check");
+  const badge = { valid: h("span.badge.ok", {}, "valid"), invalid: h("span.badge.failed", {}, "invalid") }[c.state] || h("span.badge", {}, "unchecked");
+  let last = "not checked yet";
+  if (c.lastAt) {
+    const when = ago(c.lastAt);
+    if (c.lastResult === "passed") last = `checked ${when}${c.lastStatus ? ` · HTTP ${c.lastStatus}` : ""}`;
+    else if (c.lastResult === "bad_token") last = `bad token ${when} · HTTP ${c.lastStatus}`;
+    else last = `couldn't check ${when}: ${c.lastError || (c.lastStatus ? `HTTP ${c.lastStatus}` : "unknown error")}`;
+  }
+  const dueMs = new Date(c.nextAt) - Date.now();
+  const next = dueMs > 0 ? `next check in ${fmtSpan(Math.ceil(dueMs / 60000) * 60000)}` : "next check due now";
+  return h("div.check-cell", {},
+    badge,
+    h("div.muted.small", { title: c.lastAt ? fmtTime(c.lastAt) : "" }, `${last} · ${next}`),
+    c.state === "invalid" ? h("div.error.small", {}, "Steps using it fail until it's replaced or a check passes.") : null,
+    h("a.small", { href: "#events", onclick: () => { $("#events-q").value = `secret:${s.name}`; } }, "See its checks in Events"));
+}
+
+// openCheckEditor shows the check settings for secret s in a row under
+// its own. Only one is open at a time.
+async function openCheckEditor(s, row) {
+  $$("#secrets-body > tr.check-editor-row").forEach((r) => r.remove());
+  if (!state.requests) state.requests = await api("GET", "/api/requests");
+  const c = s.check || { intervalSeconds: 6 * 3600, requestId: 0, params: {}, badStatuses: [400, 401, 403], onInvalid: [] };
+
+  // Only saved actions that send this secret can check it, and not waits.
+  const sends = (sr) => (sr.request.type || "http") !== "delay" && JSON.stringify(sr.request).includes(`secret \\"${s.name}\\"`);
+  const choices = state.requests.filter((sr) => sends(sr) || sr.id === c.requestId);
+  const sel = h("select", { "aria-label": "Saved action to run" },
+    h("option", { value: "" }, choices.length ? "Choose a saved action…" : `No saved action uses {{ secret "${s.name}" }} yet`),
+    choices.map((sr) => h("option", { value: sr.id }, `${sr.name} · ${ACTION_LABELS[sr.request.type || "http"]}`)));
+  sel.value = c.requestId ? String(c.requestId) : "";
+  const summary = h("div.muted.small", {});
+  const paramsBox = h("div.params-box", {});
+  const values = { ...(c.params || {}) };
+  const renderParams = () => {
+    for (const el of $$("[data-param]", paramsBox)) values[el.dataset.param] = el.value;
+    const sr = choices.find((r) => r.id === Number(sel.value));
+    summary.textContent = sr ? savedActionLine(sr) : "";
+    paramsBox.replaceChildren(...(!sr ? [] : sr.params.length
+      ? sr.params.map((p) => h("label.param-input", {},
+        h("span", {}, p.name, p.default ? "" : h("span.error", { title: "required" }, " *")),
+        h("input", { "data-param": p.name, value: values[p.name] ?? "", placeholder: p.default ? `default: ${p.default}` : (p.description || "required") })))
+      : [h("span.muted.small", {}, "This saved action has no parameters.")]));
+  };
+  sel.addEventListener("change", renderParams);
+  renderParams();
+
+  const every = durationInput({ ms: c.intervalSeconds * 1000, label: "Check every" });
+  const statuses = h("input", { value: (c.badStatuses || [400, 401, 403]).join(", "), inputmode: "numeric", "aria-label": "Token is bad when the status is" });
+  const alerts = h("div.steps", {});
+  (c.onInvalid || []).forEach((a) => addActionBox(a, alerts));
+  const addAlert = (type) => {
+    const box = addActionBox({ ...blankAction(type), ...(type === "discord" ? { message: `⚠️ {{ .check.secret }} looks invalid: {{ .check.error }}` } : {}) }, alerts, { open: true });
+    $(".step-toggle", box)?.focus();
+  };
+  const msg = h("p.error", { role: "alert" });
+  const close = () => editorRow.remove();
+
+  const form = h("form.check-editor", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const body = {
+        intervalSeconds: Math.round(every.read() / 1000),
+        requestId: Number(sel.value) || 0,
+        params: Object.fromEntries($$("[data-param]", paramsBox).filter((el) => el.value !== "").map((el) => [el.dataset.param, el.value])),
+        badStatuses: statuses.value.split(/[\s,]+/).filter(Boolean).map(Number),
+        onInvalid: $$(":scope > .action-box", alerts).map(readAction),
+      };
+      try {
+        await api("PUT", `/api/secrets/${encodeURIComponent(s.name)}/check`, body);
+        close();
+        loadSecrets();
+      } catch (ex) {
+        msg.textContent = ex.message;
+      }
+    },
+  },
+  h("h3", {}, s.check ? `Check on ${s.name}` : `Add a check to ${s.name}`),
+  h("p.muted.small", {}, "Runs a saved action that sends this secret. If it gets one of the statuses below, the secret is marked invalid: steps that use it fail without sending anything until it's replaced or a check passes. Saving runs the check once."),
+  h("div.action-grid", {},
+    field("Check every", every),
+    field("Run", h("div", {}, sel, summary)),
+    field("Parameters", paramsBox),
+    field("Token is bad when", h("div", {}, statuses, h("div.muted.small", {}, "HTTP statuses, 400–499. Anything else that goes wrong shows as “couldn't check” and changes nothing."))),
+    field("If it goes invalid", h("div", {}, alerts, h("div.row", {},
+      h("button.btn.small", { type: "button", onclick: () => addAlert("discord") }, "+ Discord message"),
+      h("button.btn.small", { type: "button", onclick: () => addAlert("request") }, "+ Saved action"))))),
+  msg,
+  h("div.row", {},
+    h("button.btn.primary", { type: "submit" }, "Save check"),
+    h("button.btn", { type: "button", onclick: close }, "Cancel"),
+    s.check ? h("button.btn.danger", {
+      type: "button",
+      onclick: async () => {
+        const yes = await confirmDialog({ title: "Remove this check?", message: [h("code", {}, s.name), " won't be checked any more, and won't be marked invalid."], confirmLabel: "Remove check", danger: true });
+        if (!yes) return;
+        try {
+          await api("DELETE", `/api/secrets/${encodeURIComponent(s.name)}/check`);
+        } catch (ex) {
+          // Already gone (removed in another tab) is what was wanted.
+          if (ex.status !== 404) {
+            msg.textContent = ex.message;
+            return;
+          }
+        }
+        close();
+        loadSecrets();
+      },
+    }, "Remove check") : null));
+
+  const editorRow = h("tr.check-editor-row", {}, h("td", { colspan: 5 }, form));
+  row.after(editorRow);
+  $("select, input", form)?.focus();
 }
 
 // ---------- clipboard ----------

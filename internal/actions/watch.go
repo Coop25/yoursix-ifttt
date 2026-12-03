@@ -60,7 +60,8 @@ func (r *Runner) watchedDelay(ctx context.Context, i int, a rules.Action, data m
 		data["watch"] = WatchData(*out, lastEv, time.Since(start))
 	}
 	runActs := func(acts []rules.Action, match int) {
-		steps, ok := r.RunWith(ctx, acts, data, RunOptions{Secrets: opts.Secrets, Owner: opts.Owner, inWatch: true, savedWait: opts.savedWait})
+		steps, ok := r.RunWith(ctx, acts, data, RunOptions{Secrets: opts.Secrets, Owner: opts.Owner, inWatch: true, savedWait: opts.savedWait,
+			OnSecretStatus: opts.OnSecretStatus})
 		if !ok {
 			failed = true
 		}

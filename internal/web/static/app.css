@@ -421,18 +421,22 @@ span.progress { display: inline-flex; align-items: center; gap: 4px; font-varian
   .step-time { margin-left: 0; padding-left: 2px; }
   #secrets-body tr { display: grid; grid-template-columns: 1fr auto; padding: 10px 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 8px; }
   #secrets-body td { border: 0; padding: 2px 0; }
-  #secrets-body td:nth-child(2), #secrets-body td:nth-child(3) { grid-column: 1 / -1; grid-row: auto; }
+  #secrets-body td:nth-child(2), #secrets-body td:nth-child(3), #secrets-body td:nth-child(4) { grid-column: 1 / -1; grid-row: auto; }
+  /* The events table hides its third column on phones; here that's Check. */
+  #secrets-body td:nth-child(3) { display: block; }
   #secrets-body td:last-child { grid-column: 2; grid-row: 1; }
+  #secrets-body tr.check-editor-row { display: block; padding: 0; }
+  #secrets-body tr.check-editor-row > td { display: block; padding: 12px; border-radius: 12px; }
 }
 /* Secrets: room for a full name in the form; the table's buttons stay together. */
 #secret-form { margin: 14px 0 16px; }
 #secret-form input { flex: 1 1 220px; max-width: 320px; }
 #secrets-panel table.events { box-shadow: none; }
-#secrets-body td:last-child { white-space: nowrap; text-align: right; }
+#secrets-body td.secret-actions { width: 1%; }
 #secrets-body td:first-child code { font-weight: 600; }
 @media (max-width: 640px) {
   #secret-form input { max-width: none; }
-  #secrets-body td:last-child { text-align: left; }
+  #secrets-body td.secret-actions { width: auto; }
 }
 /* Scrollbars that match the theme: thin, rounded thumbs on a clear track. */
 * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
@@ -646,4 +650,19 @@ pre.diff > span { display: block; padding: 0 10px; white-space: pre-wrap; overfl
   #editor-menu { margin-left: auto; }
   .step-toggle { flex-basis: 100%; }
   .step-tools .btn.small { padding: 4px 10px; }
+}
+
+/* Secret checks: the Secrets tab's Check column and editor, and a check's
+   note in the Events log. */
+.check-cell { display: grid; gap: 2px; justify-items: start; }
+/* Two buttons a line on desktop, so four don't push the table wide. */
+.secret-buttons { display: grid; grid-template-columns: repeat(2, auto); gap: 6px; justify-content: end; }
+tr.check-editor-row > td { background: var(--inset); text-align: left; }
+.check-editor h3 { margin: 4px 0 6px; font-size: 16px; }
+.check-editor .action-grid { margin-top: 12px; }
+.check-editor .action-grid input:not([type=checkbox]) { max-width: 100%; }
+.check-editor .steps:empty { display: none; }
+.run-note { margin: 2px 0 8px; font-weight: 500; }
+@media (max-width: 640px) {
+  .secret-buttons { display: flex; flex-wrap: wrap; justify-content: start; }
 }
