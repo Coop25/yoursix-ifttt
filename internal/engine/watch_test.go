@@ -173,11 +173,13 @@ func TestWatchRestartLimit(t *testing.T) {
 }
 
 // Filter values are templated with the run's event, so a watch can follow
-// the camera that started the run.
+// the camera that started the run. The match stops the wait, so a long
+// delay costs nothing; a short one could end before two dispatches on a
+// slow CI runner under -race.
 func TestWatchFilterTemplates(t *testing.T) {
 	h := newHarness(t)
 	r := h.create(rules.Rule{Trigger: rules.Trigger{Codes: []string{"vmd"}}, SkipIfRunning: true,
-		Actions: []rules.Action{{Type: rules.ActionDelay, DelayMillis: 300, Watch: &rules.Watch{SameAsTrigger: true,
+		Actions: []rules.Action{{Type: rules.ActionDelay, DelayMillis: 3000, Watch: &rules.Watch{SameAsTrigger: true,
 			Trigger: rules.Trigger{Filters: []rules.Filter{{Field: "deviceName", Op: rules.OpEquals, Value: "{{ .data.deviceName }}"}}},
 			Stop:    true}}}})
 	row := h.send(yoursix.Sample("device", "vmd"))
