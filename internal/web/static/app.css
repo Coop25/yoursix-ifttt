@@ -164,7 +164,8 @@ div.empty { background: var(--panel); border: 1px dashed var(--border-strong); b
 .badge.failed { color: var(--bad); background: var(--bad-bg); }
 .badge.cooldown, .badge.running, .badge.busy, .badge.offhours { color: var(--warn); background: var(--warn-bg); }
 .badge.test { color: var(--accent); background: var(--accent-bg); }
-/* Status dots on run outcomes, so they read without colour too. */
+/* A dot marks a run-outcome badge; its colour (and the badge's title)
+   says which outcome. */
 .badge:is(.ok, .failed, .running, .cooldown, .busy, .offhours)::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; }
 .badge.badge-live::before { display: none; }
 
