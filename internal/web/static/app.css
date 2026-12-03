@@ -140,6 +140,7 @@ input[type=checkbox]:focus-visible { outline: 2px solid var(--focus); outline-of
 .btn.small { padding: 3px 10px; font-size: 12.5px; border-radius: 7px; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn:disabled:hover { background: var(--panel); border-color: var(--border-strong); }
+.btn.primary:disabled:hover { background: var(--accent-solid); border-color: var(--accent-solid); }
 
 .cards { display: grid; gap: 12px; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px 16px; box-shadow: var(--shadow); }
@@ -164,7 +165,8 @@ div.empty { background: var(--panel); border: 1px dashed var(--border-strong); b
 .badge.failed { color: var(--bad); background: var(--bad-bg); }
 .badge.cooldown, .badge.running, .badge.busy, .badge.offhours { color: var(--warn); background: var(--warn-bg); }
 .badge.test { color: var(--accent); background: var(--accent-bg); }
-/* Status dots on run outcomes, so they read without colour too. */
+/* A dot marks a run-outcome badge; its colour (and the badge's title)
+   says which outcome. */
 .badge:is(.ok, .failed, .running, .cooldown, .busy, .offhours)::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; }
 .badge.badge-live::before { display: none; }
 
@@ -324,6 +326,8 @@ span.progress { display: inline-flex; align-items: center; gap: 4px; font-varian
 .card.clickable:hover { border-color: var(--border-strong); background: color-mix(in srgb, var(--hover) 50%, var(--panel)); }
 .card.is-running.clickable:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
 .card.rule-card { border-left-width: 4px; }
+/* Doubled classes out-rank .card.is-running's border-color, so a running
+   rule keeps its left bar. */
 .card.rule-card.enabled.enabled { border-left-color: var(--ok); }
 .card.rule-card.disabled.disabled { border-left-color: var(--border-strong); }
 .card.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -363,6 +367,8 @@ span.progress { display: inline-flex; align-items: center; gap: 4px; font-varian
 @media (max-width: 640px) {
   body { font-size: 15px; }
   input, select, textarea { font-size: 16px; } /* stops iOS zooming on focus */
+  /* The code boxes' 13px comes from an id selector, which out-ranks the line above. */
+  :is(#sim-payload, #f-json, textarea[data-k="headers"], textarea[data-k="body"]) { font-size: 16px; }
   main { padding: 16px 12px 48px; }
   h2 { font-size: 19px; }
   .topbar { padding: 8px 12px 0; gap: 8px 12px; }
@@ -395,6 +401,7 @@ span.progress { display: inline-flex; align-items: center; gap: 4px; font-varian
   dialog > form, #result-dlg { padding: 12px 14px 0; }
   .dlg-head { flex-wrap: wrap; gap: 6px; }
   dialog > form > .dlg-foot, #result-dlg > .dlg-foot { margin: 16px -14px 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+  .dlg-foot { flex-wrap: wrap; } /* buttons don't wrap their labels, so long pairs stack */
   .dlg-foot .btn { flex: 1; }
   dialog.confirm { height: auto; width: min(420px, 92vw); margin: auto; border: 1px solid var(--border); border-radius: 12px; }
 
@@ -536,6 +543,14 @@ pre.diff > span { display: block; padding: 0 10px; white-space: pre-wrap; overfl
 .tl-scale span:last-child { transform: translateX(-100%); }
 .timeline.compact { max-width: 520px; gap: 3px; margin-top: 10px; }
 .timeline.compact .tl-bar { height: 8px; }
+/* High contrast drops background colours, which is all the timeline and
+   the status dots are drawn with. */
+@media (forced-colors: active) {
+  .tl-bar { border: 1px solid CanvasText; }
+  .tl-seg { forced-color-adjust: none; background: Highlight; }
+  .tl-now { forced-color-adjust: none; background: CanvasText; }
+  .badge::before { forced-color-adjust: none; }
+}
 .window-row.has-error { border-color: var(--bad); }
 .window-row.is-redundant { border-style: dashed; border-color: var(--warn); }
 .window-note:empty { display: none; }
