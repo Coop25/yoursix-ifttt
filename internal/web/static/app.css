@@ -363,6 +363,8 @@ span.progress { display: inline-flex; align-items: center; gap: 4px; font-varian
 @media (max-width: 640px) {
   body { font-size: 15px; }
   input, select, textarea { font-size: 16px; } /* stops iOS zooming on focus */
+  /* The code boxes' 13px comes from an id selector, which out-ranks the line above. */
+  :is(#sim-payload, #f-json, textarea[data-k="headers"], textarea[data-k="body"]) { font-size: 16px; }
   main { padding: 16px 12px 48px; }
   h2 { font-size: 19px; }
   .topbar { padding: 8px 12px 0; gap: 8px 12px; }
