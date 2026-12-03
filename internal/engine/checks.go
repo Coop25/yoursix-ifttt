@@ -54,14 +54,25 @@ func nextCheckAt(prev time.Time, interval time.Duration, now time.Time) time.Tim
 // StartChecks runs due secret checks now and every checkTick until the
 // engine shuts down.
 func (e *Engine) StartChecks() {
-	// Not in e.wg: Shutdown waits on that for runs to finish, and this loop
-	// only ends when the engine's context does.
+	e.mu.Lock()
+	if e.schedStop != nil || e.closing {
+		e.mu.Unlock()
+		return
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	e.schedStop, e.schedDone = stop, done
+	e.mu.Unlock()
+	// Not in e.wg: Shutdown stops this loop first, then waits on e.wg for
+	// the runs and checks already going.
 	go func() {
+		defer close(done)
 		t := time.NewTicker(checkTick)
 		defer t.Stop()
 		for {
 			e.runDueChecks()
 			select {
+			case <-stop:
+				return
 			case <-e.ctx.Done():
 				return
 			case <-t.C:
@@ -99,6 +110,10 @@ func (e *Engine) RunCheck(owner, name, reason string) {
 	}
 	k := checkKey{owner, name}
 	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		return
+	}
 	if f, ok := e.checking[k]; ok {
 		if reason == ReasonSaved || reason == ReasonReplaced {
 			f.rerun = reason

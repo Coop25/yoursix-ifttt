@@ -411,3 +411,41 @@ func TestCheckEventNeverDispatched(t *testing.T) {
 		t.Fatal("a check event reached a rule")
 	}
 }
+
+// Once shutdown begins, no new check starts (Shutdown is waiting on the
+// runs already going), and the scheduler has stopped.
+func TestNoChecksStartDuringShutdown(t *testing.T) {
+	h := newCheckHarness(t)
+	h.eng.StartChecks()
+	r := h.ruleUsingSecret()
+	h.hold() // the rule's step waits, so Shutdown has a run to wait for
+	ev := yoursix.Sample(yoursix.TopicDevice, "vmd")
+	ev.EventID = ""
+	raw, _ := json.Marshal(ev)
+	if _, err := h.eng.Dispatch(h.ctx, ev, raw, "test", false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the rule's request", func() bool { return h.hits.Load() == 1 })
+	shut := make(chan struct{})
+	go func() {
+		h.eng.Shutdown(context.Background())
+		close(shut)
+	}()
+	waitFor(t, "shutdown to begin", func() bool {
+		h.eng.mu.Lock()
+		defer h.eng.mu.Unlock()
+		return h.eng.closing
+	})
+	h.eng.RunCheck("u1", "API_TOKEN", ReasonCheckNow)
+	if n := h.eng.checksInFlight(); n != 0 {
+		t.Fatalf("a check started during shutdown (%d in flight)", n)
+	}
+	h.release()
+	<-shut
+	select {
+	case <-h.eng.schedDone:
+	default:
+		t.Fatal("the scheduler is still running after Shutdown")
+	}
+	_ = r
+}

@@ -46,6 +46,11 @@ type Engine struct {
 	watchers     map[*watcher]struct{}
 	checking     map[checkKey]*checkFlight // secret checks in progress
 	suspected    map[checkKey]time.Time    // last check started by a rule step
+	// closing is set when Shutdown begins: no new secret checks start, so
+	// none can be added to wg while Shutdown waits on it.
+	closing bool
+	// schedStop stops the check scheduler; schedDone closes when it has.
+	schedStop, schedDone chan struct{}
 }
 
 // watcher is a watched delay waiting for events that match trigger.
@@ -472,6 +477,16 @@ func (e *Engine) changed(row int64) {
 
 // Shutdown cancels in-flight runs and waits for them, up to ctx's deadline.
 func (e *Engine) Shutdown(ctx context.Context) {
+	// Stop starting secret checks before waiting on the runs in flight.
+	e.mu.Lock()
+	already := e.closing
+	e.closing = true
+	stop, stopped := e.schedStop, e.schedDone
+	e.mu.Unlock()
+	if stop != nil && !already {
+		close(stop)
+		<-stopped
+	}
 	done := make(chan struct{})
 	go func() {
 		// Give in-flight runs a chance to finish before cancelling them.
