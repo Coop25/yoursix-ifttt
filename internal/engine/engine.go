@@ -44,6 +44,8 @@ type Engine struct {
 	lastFinished map[int64]time.Time // when the last run finished
 	running      map[int64]int       // in-flight runs per rule
 	watchers     map[*watcher]struct{}
+	checking     map[checkKey]*checkFlight // secret checks in progress
+	suspected    map[checkKey]time.Time    // last check started by a rule step
 }
 
 // watcher is a watched delay waiting for events that match trigger.
@@ -74,6 +76,8 @@ func New(s *store.Store, r *actions.Runner, sm *secrets.Manager, log *slog.Logge
 		lastFinished: map[int64]time.Time{},
 		running:      map[int64]int{},
 		watchers:     map[*watcher]struct{}{},
+		checking:     map[checkKey]*checkFlight{},
+		suspected:    map[checkKey]time.Time{},
 	}
 	// Seed cooldowns so a restart doesn't immediately re-fire.
 	if all, err := s.ListRules(ctx); err == nil {
@@ -413,6 +417,8 @@ func (e *Engine) execute(row, runID int64, r rules.Rule, ev yoursix.Event, noRul
 		RuleTrigger: r.Trigger,
 		NoRule:      noRule,
 		OnWatch:     onWatch,
+		// A bad-token status on a step that used a checked secret checks it now.
+		OnSecretStatus: func(names []string, status int) { e.suspect(r.UpdatedBy, names, status, r.Name) },
 	}
 	steps, ok := e.runner.RunWith(e.ctx, r.Actions, data, opts)
 	failure, failed := FailureData(steps, r.Actions)
