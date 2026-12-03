@@ -1,6 +1,6 @@
 module yoursix-ifttt
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/kelseyhightower/envconfig v1.4.0
