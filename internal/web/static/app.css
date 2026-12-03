@@ -539,6 +539,14 @@ pre.diff > span { display: block; padding: 0 10px; white-space: pre-wrap; overfl
 .tl-scale span:last-child { transform: translateX(-100%); }
 .timeline.compact { max-width: 520px; gap: 3px; margin-top: 10px; }
 .timeline.compact .tl-bar { height: 8px; }
+/* High contrast drops background colours, which is all the timeline and
+   the status dots are drawn with. */
+@media (forced-colors: active) {
+  .tl-bar { border: 1px solid CanvasText; }
+  .tl-seg { forced-color-adjust: none; background: Highlight; }
+  .tl-now { forced-color-adjust: none; background: CanvasText; }
+  .badge::before { forced-color-adjust: none; }
+}
 .window-row.has-error { border-color: var(--bad); }
 .window-row.is-redundant { border-style: dashed; border-color: var(--warn); }
 .window-note:empty { display: none; }
