@@ -227,7 +227,7 @@ Checks run:
 
 If the value or the settings change while a check is running, that check's result is thrown away and it runs again. Each check is recorded in the Events log as `secret:check` (*Secret check · NAME*), with the result and what it did to the secret. Search for `secret:NAME` to find a secret's checks. Check entries can't be replayed through rules.
 
-Checks are as private as their secrets: only their owner sees or changes them, and only stored secrets can have one. A saved action used by a check can't be deleted. API: `PUT /api/secrets/{name}/check` (`{"intervalSeconds", "requestId", "params", "badStatuses", "onInvalid"}`), `DELETE /api/secrets/{name}/check`, `POST /api/secrets/{name}/check/run`. `GET /api/secrets` includes each secret's `check`.
+Only a secret's owner can see or change its check's settings, and only stored secrets can have one. Check results are recorded in the Events log, which everyone with access can see, the same as rule runs, with secret values masked. A saved action used by a check can't be deleted; its "Used by" list shows *a secret check by NAME* (the owner), not the secret. API: `PUT /api/secrets/{name}/check` (`{"intervalSeconds", "requestId", "params", "badStatuses", "onInvalid"}`), `DELETE /api/secrets/{name}/check`, `POST /api/secrets/{name}/check/run`. `GET /api/secrets` includes each secret's `check`.
 
 **Key handling:** if you lose or change the key, stored secrets can't be decrypted and must be re-entered. Back up `.env` separately from the data volume.
 
