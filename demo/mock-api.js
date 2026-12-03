@@ -752,7 +752,7 @@
     const byWaits = S.requests.filter((x) => watchCalls(x.request.watch)).map((x) => ({ id: x.id, name: x.name, kind: "action" }));
     // And secret checks: the action they run and their on-invalid steps.
     const byChecks = S.secrets.filter((s) => s.check && (s.check.requestId === sr.id || calls(s.check.onInvalid)))
-      .map((s) => ({ id: 0, name: `a secret check by ${ME.username || ME.displayName}`, kind: "check" }));
+      .map((s) => ({ id: 0, name: `Check on ${s.name} by ${ME.username}`, kind: "check" }));
     return { ...clone(sr), usedBy: [...byRules, ...byWaits, ...byChecks] };
   }
   function scheduleView(sc) {
