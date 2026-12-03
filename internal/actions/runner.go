@@ -93,6 +93,11 @@ type RunOptions struct {
 	// can't watch for events.
 	InOnFailure bool
 
+	// OnSecretStatus, if set, is called after a step that resolved one or
+	// more secrets got an HTTP response, with the names it resolved (sorted,
+	// unique) and the status. Watch actions report through it too.
+	OnSecretStatus func(names []string, status int)
+
 	// inWatch is set while running a watch's own actions, where a delay can't
 	// watch for events itself.
 	inWatch bool
@@ -127,17 +132,19 @@ func (r *Runner) RunWith(ctx context.Context, actions []rules.Action, data map[s
 	if secrets == nil {
 		secrets = envOnly
 	}
-	var used []string
+	var used, stepNames []string
 	lk := func(name string) (string, error) {
 		v, err := secrets(name)
 		if err == nil {
 			used = append(used, v)
+			stepNames = append(stepNames, name)
 		}
 		return v, err
 	}
 	ok = true
 	stopped := false
 	for i, a := range actions {
+		stepNames = nil
 		res := StepResult{Index: i, Type: a.Type, Name: a.Name}
 		if stopped {
 			res.Skipped = true
@@ -216,6 +223,10 @@ func (r *Runner) RunWith(ctx context.Context, actions []rules.Action, data map[s
 		}
 		redact(&res, used)
 		results = append(results, res)
+		if opts.OnSecretStatus != nil && res.Status != 0 && len(stepNames) > 0 {
+			slices.Sort(stepNames)
+			opts.OnSecretStatus(slices.Compact(slices.Clone(stepNames)), res.Status)
+		}
 		if onStep != nil {
 			onStep(slices.Clone(results))
 		}
