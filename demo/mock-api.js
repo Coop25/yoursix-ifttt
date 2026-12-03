@@ -337,10 +337,22 @@
     render(a.password, data, used);
     const missing = [...used].filter((n) => !S.secrets.some((s) => s.name === n));
     if (missing.length) throw new Error(`secret "${missing[0]}" is not available to this rule`);
+    // Like secrets.Manager.LookupFor: a secret its check marked invalid
+    // fails the step before anything is sent, except in the check itself.
+    if (!data.__check) {
+      const bad = [...used].find((n) => secretCheck(n)?.state === "invalid");
+      if (bad) throw new Error(invalidSecretError(bad));
+    }
     await sleep(120 + Math.random() * 380);
     // Lets the demo show failures (and on-failure actions): any host with
-    // "offline" in it doesn't answer.
+    // "offline" in it doesn't answer, and one with "expired" refuses the token.
     if (/^\w+:\/\/[^/]*offline/i.test(url)) throw new Error(`dial tcp: connect: connection refused (${url.split("/")[2]} is offline in this demo)`);
+    if (/^\w+:\/\/[^/]*expired/i.test(url)) {
+      res.status = 401;
+      res.response = '{"error":"invalid_token"}';
+      if (!data.__check) suspectSecrets(used, 401, data.rule);
+      throw new Error("unexpected status 401");
+    }
     res.status = 200;
     res.response = "OK";
   }
@@ -586,6 +598,119 @@
     cam.lastFiredAt = iso(past(4)); porch.lastFiredAt = iso(past(18)); offline.lastFiredAt = iso(past(31));
   })();
 
+  // ---------- secret checks (like engine/checks.go) ----------
+  // A check lives on its secret as s.check: settings, state, last result and
+  // a generation that a new value or new settings bump, so a check that was
+  // running at the time knows its result is stale.
+  const checking = new Set(); // secrets being checked
+  const suspected = {}; // when a rule step last started a check, per secret
+  const secretCheck = (name) => S.secrets.find((s) => s.name === name)?.check;
+  const sendsSecret = (sr, name) => (sr.request.type || "http") !== "delay" && JSON.stringify(sr.request).includes(`secret \\"${name}\\"`);
+  function invalidSecretError(name) {
+    const c = secretCheck(name);
+    const at = `${new Date(c.stateAt).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    return `secret ${name} was marked invalid by its check at ${at}${c.stateStatus ? ` (HTTP ${c.stateStatus})` : ""}: replace it on the Secrets tab`;
+  }
+  // suspectSecrets starts a check of each secret a rule step used whose
+  // check counts status as a bad token, at most once per secret every 5 min.
+  function suspectSecrets(names, status, ruleName) {
+    for (const name of names) {
+      const c = secretCheck(name);
+      if (!c || !c.badStatuses.includes(status) || now() - (suspected[name] || 0) < 5 * 60e3) continue;
+      suspected[name] = now();
+      runCheck(name, `after HTTP ${status} in "${ruleName}"`);
+    }
+  }
+  function checkView(c, name) {
+    const v = clone(c);
+    delete v.generation;
+    return { ...v, name };
+  }
+
+  async function runCheck(name, reason) {
+    const c = secretCheck(name);
+    if (!c || checking.has(name)) return;
+    checking.add(name);
+    let stale = false;
+    try {
+      const gen = c.generation;
+      const payload = { eventTopic: "secret", eventCode: "check", eventDescription: `Secret check · ${name}`, eventOccurred: iso(), eventId: "", eventData: { secret: name, reason } };
+      const e = insertEvent(payload, { test: true, sourceIp: `check: ${reason}` });
+      const ruleName = `Secret check: ${name}`;
+      const run = { id: S.nextRun++, eventRow: e.id, ruleId: 0, ruleName, status: "running", startedAt: iso(), steps: [], totalSteps: 1 };
+      e.runs.push(run);
+      changed(e);
+      const data = { event: { ...payload, key: "secret:check" }, data: payload.eventData, rule: ruleName, __check: true };
+      const sr = S.requests.find((x) => x.id === c.requestId);
+      let o;
+      if (!sr) o = { result: "couldnt_check", error: `saved action #${c.requestId} no longer exists` };
+      else if (!sendsSecret(sr, name)) o = { result: "couldnt_check", error: `saved action "${sr.name}" doesn't use {{ secret "${name}" }}` };
+      else {
+        await runList(e, run, [{ type: "request", requestId: c.requestId, params: c.params || {} }], data, 0);
+        const st = run.steps[0] || {};
+        if (st.ok) o = { result: "passed", status: st.status };
+        else if (st.status && c.badStatuses.includes(st.status)) o = { result: "bad_token", status: st.status, error: st.error };
+        else o = { result: "couldnt_check", status: st.status || 0, error: st.error || "nothing ran" };
+      }
+      o.at = iso();
+      const cur = secretCheck(name);
+      if (!cur || cur.generation !== gen) {
+        run.note = "Result discarded: the value or the check changed while it ran. Checking again.";
+        stale = !!cur;
+      } else {
+        const before = cur.state;
+        Object.assign(cur, { lastResult: o.result, lastAt: o.at, lastStatus: o.status || 0, lastError: o.error || "", lastEventRow: e.id });
+        if (o.result === "passed") Object.assign(cur, { state: "valid", stateAt: o.at, stateStatus: o.status || 0, stateError: "" });
+        if (o.result === "bad_token") Object.assign(cur, { state: "invalid", stateAt: o.at, stateStatus: o.status, stateError: o.error || "" });
+        if (o.result === "passed") run.note = `${name} is valid.`;
+        else if (o.result === "bad_token") run.note = before === "invalid" ? `${name} is still invalid (HTTP ${o.status}).` : `Marked ${name} invalid (HTTP ${o.status}).`;
+        else run.note = `Couldn't check: ${o.status && !c.badStatuses.includes(o.status) ? `HTTP ${o.status} isn't a bad-token status` : o.error}. ${name} unchanged.`;
+        if (o.result === "bad_token" && before !== "invalid" && cur.onInvalid?.length) {
+          // The alert runs like any other run: an invalid secret fails it.
+          await runList(e, run, cur.onInvalid, { ...data, __check: false, check: { secret: name, status: o.status, error: o.error, reason, at: o.at } }, 1, true);
+        }
+      }
+      run.status = o.result === "passed" ? "ok" : "failed";
+      run.finishedAt = iso();
+      delete run.current;
+      changed(e);
+    } finally {
+      checking.delete(name);
+    }
+    if (stale) runCheck(name, reason);
+  }
+
+  // The scheduler: due checks run, and the next is an interval later (or an
+  // interval from now if that has passed).
+  setInterval(() => {
+    for (const s of S.secrets) {
+      const c = s.check;
+      if (!c || Date.parse(c.nextAt) > now()) continue;
+      const step = c.intervalSeconds * 1000;
+      const next = Date.parse(c.nextAt) + step;
+      c.nextAt = iso(next > now() ? next : now() + step);
+      runCheck(s.name, "schedule");
+    }
+  }, 30e3);
+
+  // Two checked tokens: the home hub's is fine, the vendor's has expired.
+  (function seedChecks() {
+    addSecret("VENDOR_API_TOKEN");
+    S.secrets.sort((a, b) => a.name.localeCompare(b.name));
+    const hub = addRequest({ name: "Home hub: who am I", description: "Checks the home hub token", request: { type: "http", method: "GET", url: "http://homeassistant.local:8123/api/", headers: { Authorization: 'Bearer {{ secret "HOME_HUB_TOKEN" }}' }, timeoutSeconds: 10 } });
+    const vendor = addRequest({ name: "Vendor API: who am I", description: "Checks the cloud API token", request: { type: "http", method: "GET", url: "https://api.expired.example.com/v1/me", headers: { Authorization: 'Bearer {{ secret "VENDOR_API_TOKEN" }}' }, timeoutSeconds: 10 } });
+    const check = (name, requestId, hours, onInvalid = []) => {
+      S.secrets.find((s) => s.name === name).check = {
+        intervalSeconds: hours * 3600, requestId, params: {}, badStatuses: [400, 401, 403], onInvalid,
+        state: "unchecked", lastResult: "", lastStatus: 0, lastError: "", nextAt: iso(now() + hours * 3600e3), generation: 0,
+      };
+    };
+    check("HOME_HUB_TOKEN", hub.id, 6);
+    check("VENDOR_API_TOKEN", vendor.id, 12, [{ type: "request", requestId: alert.id, params: { headline: "⚠️ {{ .check.secret }} looks invalid" } }]);
+    runCheck("HOME_HUB_TOKEN", "schedule");
+    runCheck("VENDOR_API_TOKEN", "schedule");
+  })();
+
   // Simulated YourSix traffic so the demo stays lively.
   const SCRIPT = [
     () => sample("device", "vmd"),
@@ -621,7 +746,10 @@
     const byRules = S.rules.filter((r) => calls(r.actions) || calls(r.onFailure) || r.actions.some((a) => watchCalls(a.watch)))
       .map((r) => ({ id: r.id, name: r.name }));
     const byWaits = S.requests.filter((x) => watchCalls(x.request.watch)).map((x) => ({ id: x.id, name: x.name, kind: "action" }));
-    return { ...clone(sr), usedBy: [...byRules, ...byWaits] };
+    // And secret checks: the action they run and their on-invalid steps.
+    const byChecks = S.secrets.filter((s) => s.check && (s.check.requestId === sr.id || calls(s.check.onInvalid)))
+      .map((s) => ({ id: 0, name: `Check on ${s.name}`, kind: "check" }));
+    return { ...clone(sr), usedBy: [...byRules, ...byWaits, ...byChecks] };
   }
   function scheduleView(sc) {
     return { ...clone(sc), usedBy: S.rules.filter((r) => r.scheduleId === sc.id).map((r) => ({ id: r.id, name: r.name })) };
@@ -948,8 +1076,10 @@
     ["DELETE", /^\/api\/requests\/(\d+)$/, (m) => {
       const used = requestView(S.requests.find((x) => x.id === +m[1]) || { id: -1 }).usedBy;
       if (used.length) {
-        const ruleNames = used.filter((r) => r.kind !== "action").map((r) => r.name), waitNames = used.filter((r) => r.kind === "action").map((r) => r.name);
-        const parts = [ruleNames.length ? `${ruleNames.length} rule(s): [${ruleNames.join(" ")}]` : "", waitNames.length ? `${waitNames.length} saved wait(s): [${waitNames.join(" ")}]` : ""].filter(Boolean);
+        const names = (kind) => used.filter((r) => (r.kind || "") === kind).map((r) => r.name);
+        const ruleNames = names(""), waitNames = names("action"), checkNames = names("check");
+        const parts = [ruleNames.length ? `${ruleNames.length} rule(s): [${ruleNames.join(" ")}]` : "", waitNames.length ? `${waitNames.length} saved wait(s): [${waitNames.join(" ")}]` : "",
+          checkNames.length ? `${checkNames.length} secret check(s): [${checkNames.join(" ")}]` : ""].filter(Boolean);
         return json(409, { error: `still used by ${parts.join(" and ")}; remove it from them first`, usedBy: used });
       }
       const sr = S.requests.find((x) => x.id === +m[1]);
@@ -1019,6 +1149,7 @@
     ["POST", /^\/api\/events\/(\d+)\/replay$/, (m) => {
       const e = S.events.find((x) => x.id === +m[1]);
       if (!e) return err(404, "not found");
+      if (e.payload.eventTopic === "secret" && e.payload.eventCode === "check") return err(400, "secret checks can't be replayed through rules");
       return json(200, dispatch({ ...clone(e.payload), eventId: "" }, { test: true, sourceIp: "simulate:demo" }));
     }],
     ["POST", /^\/api\/simulate$/, (_, body) => {
@@ -1026,7 +1157,7 @@
       return json(200, dispatch({ ...body, eventId: "", eventData: body.eventData || {} }, { test: true, sourceIp: "simulate:demo" }));
     }],
 
-    ["GET", /^\/api\/secrets$/, () => json(200, { enabled: true, secrets: S.secrets.map((s) => ({ ...s, usedBy: [
+    ["GET", /^\/api\/secrets$/, () => json(200, { enabled: true, secrets: S.secrets.map((s) => ({ ...s, check: s.check ? checkView(s.check, s.name) : undefined, usedBy: [
       ...S.rules.filter((r) => JSON.stringify(r.actions).includes(`secret \\"${s.name}\\"`)).map((r) => r.name),
       ...S.requests.filter((sr) => JSON.stringify(sr.request).includes(`secret \\"${s.name}\\"`)).map((sr) => `Saved action: ${sr.name}`),
     ] })) })],
@@ -1037,7 +1168,57 @@
       const s = S.secrets.find((x) => x.name === name);
       if (s) s.updatedAt = iso(); else S.secrets.push({ name, createdAt: iso(), updatedAt: iso() });
       S.secrets.sort((a, b) => a.name.localeCompare(b.name));
+      // A new value makes the check's state unchecked and is checked now.
+      if (s?.check) {
+        Object.assign(s.check, { state: "unchecked", stateAt: undefined, stateStatus: 0, stateError: "" });
+        s.check.generation++;
+        runCheck(name, "value replaced");
+      }
       return json(200, { name }); // the value is discarded, as on the real server it's write-only
+    }],
+    // Like web.handlePutSecretCheck and validateCheck.
+    ["PUT", /^\/api\/secrets\/([^/]+)\/check$/, (m, body) => {
+      const name = decodeURIComponent(m[1]).toUpperCase();
+      const s = S.secrets.find((x) => x.name === name);
+      if (!s) return err(404, `no secret ${name}`);
+      const c = { intervalSeconds: +body?.intervalSeconds || 0, requestId: +body?.requestId || 0, params: body?.params || {}, badStatuses: body?.badStatuses, onInvalid: body?.onInvalid || [] };
+      if (c.intervalSeconds < 300) return err(400, "check every: at least 5 minutes");
+      if (c.intervalSeconds > 604800) return err(400, "check every: at most 7 days");
+      if (!c.requestId) return err(400, "choose a saved action to run");
+      if (c.badStatuses == null) c.badStatuses = [400, 401, 403];
+      if (!c.badStatuses.length) return err(400, "token is bad when: list at least one HTTP status");
+      const outside = c.badStatuses.find((x) => !(x >= 400 && x <= 499));
+      if (outside !== undefined) return err(400, `token is bad when: ${outside} isn't allowed; use statuses from 400–499 (a server error means the service is in trouble, not the token)`);
+      c.badStatuses = [...new Set(c.badStatuses)].sort((a, b) => a - b);
+      const wrongType = c.onInvalid.findIndex((a) => a.type !== "discord" && a.type !== "request");
+      if (wrongType >= 0) return err(400, `on-invalid action ${wrongType + 1}: only Discord messages and saved actions can run when a check fails`);
+      const p = Object.entries(c.params).find(([, v]) => /\{\{[^}]*\bsecret\b/.test(v));
+      if (p) return err(400, `run: parameter ${p[0]}: secrets can't be used in parameters; put the secret in the saved action itself`);
+      const sr = S.requests.find((x) => x.id === c.requestId);
+      if (!sr) return err(400, `run: saved action #${c.requestId} doesn't exist`);
+      if (sr.request.type === "delay") return err(400, "run: a check can't run a wait");
+      if (!sendsSecret(sr, name)) return err(400, `run: saved action "${sr.name}" doesn't use {{ secret "${name}" }}, so it can't check it`);
+      const bad = validateActions([{ type: "request", requestId: c.requestId, params: c.params }], "run", false).replace(/^run 1/, "run")
+        || validateActions(c.onInvalid, "on-invalid action", false);
+      if (bad) return err(400, bad);
+      const prev = s.check;
+      s.check = { ...c, state: prev?.state || "unchecked", stateAt: prev?.stateAt, stateStatus: prev?.stateStatus || 0, stateError: prev?.stateError || "",
+        lastResult: prev?.lastResult || "", lastAt: prev?.lastAt, lastStatus: prev?.lastStatus || 0, lastError: prev?.lastError || "", lastEventRow: prev?.lastEventRow,
+        nextAt: iso(now() + c.intervalSeconds * 1000), generation: (prev?.generation ?? -1) + 1 };
+      runCheck(name, "check saved");
+      return json(200, checkView(s.check, name));
+    }],
+    ["DELETE", /^\/api\/secrets\/([^/]+)\/check$/, (m) => {
+      const s = S.secrets.find((x) => x.name === decodeURIComponent(m[1]).toUpperCase());
+      if (!s?.check) return err(404, "not found");
+      delete s.check;
+      return json(204);
+    }],
+    ["POST", /^\/api\/secrets\/([^/]+)\/check\/run$/, (m) => {
+      const name = decodeURIComponent(m[1]).toUpperCase();
+      if (!secretCheck(name)) return err(404, "not found");
+      runCheck(name, "check now");
+      return json(202, { started: true });
     }],
     ["DELETE", /^\/api\/secrets\/([^/]+)$/, (m) => { S.secrets = S.secrets.filter((x) => x.name !== decodeURIComponent(m[1]).toUpperCase()); return json(204); }],
 
