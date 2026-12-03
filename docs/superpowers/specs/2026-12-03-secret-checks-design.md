@@ -101,9 +101,9 @@ API_TOKEN                          ● valid · checked 2h ago · HTTP 200
 - **Check every:** hours and minutes, from 5 minutes to 7 days.
 - **Run:** one saved action that isn't a wait, with values for its parameters
   (same parameter form as a rule's saved-action step). Parameter values are
-  templates like elsewhere but there is no event behind a check, so `.data`
-  and `.event` are empty; `{{ secret }}` is not allowed in parameter values
-  (existing rule).
+  templates like elsewhere, but there is no camera event behind a check:
+  `.data` holds only `secret` and `reason`. `{{ secret }}` is not allowed in
+  parameter values (existing rule).
 - **Token is bad when:** the HTTP statuses that mean the token is bad.
   Default 400, 401, 403. The same list decides both whether a check marks the
   secret invalid and whether a rule step's status starts a check.
