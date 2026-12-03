@@ -359,3 +359,22 @@ func TestCheckGenerationsNeverRepeat(t *testing.T) {
 		}
 	}
 }
+
+// Saving a secret that has no check leaves the generation counter alone.
+func TestPutSecretWithoutCheckTakesNoGeneration(t *testing.T) {
+	st, ctx := openChecks(t)
+	a, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSecret(ctx, "u1", "alice", "OTHER", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Generation != a.Generation+1 {
+		t.Fatalf("generation %d → %d: saving a secret without a check used one up", a.Generation, b.Generation)
+	}
+}

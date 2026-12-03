@@ -69,6 +69,10 @@ func (s *Store) PutSecret(ctx context.Context, ownerID, ownerName, name string, 
 			ownerID, ownerName, name, ciphertext, ts, ts); err != nil {
 			return err
 		}
+		var checks int
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM secret_checks WHERE owner_id=? AND name=?`, ownerID, name).Scan(&checks); err != nil || checks == 0 {
+			return err
+		}
 		gen, err := nextGeneration(ctx, q)
 		if err != nil {
 			return err
