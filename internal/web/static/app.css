@@ -140,6 +140,7 @@ input[type=checkbox]:focus-visible { outline: 2px solid var(--focus); outline-of
 .btn.small { padding: 3px 10px; font-size: 12.5px; border-radius: 7px; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn:disabled:hover { background: var(--panel); border-color: var(--border-strong); }
+.btn.primary:disabled:hover { background: var(--accent-solid); border-color: var(--accent-solid); }
 
 .cards { display: grid; gap: 12px; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px 16px; box-shadow: var(--shadow); }
