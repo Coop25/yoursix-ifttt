@@ -397,6 +397,7 @@ span.progress { display: inline-flex; align-items: center; gap: 4px; font-varian
   dialog > form, #result-dlg { padding: 12px 14px 0; }
   .dlg-head { flex-wrap: wrap; gap: 6px; }
   dialog > form > .dlg-foot, #result-dlg > .dlg-foot { margin: 16px -14px 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+  .dlg-foot { flex-wrap: wrap; } /* buttons don't wrap their labels, so long pairs stack */
   .dlg-foot .btn { flex: 1; }
   dialog.confirm { height: auto; width: min(420px, 92vw); margin: auto; border: 1px solid var(--border); border-radius: 12px; }
 
