@@ -311,3 +311,17 @@ func TestSetSecretCheckNextNeedsGeneration(t *testing.T) {
 		t.Fatalf("current move: moved=%v err=%v", moved, err)
 	}
 }
+
+// Times are stored as RFC3339 with trimmed fractions, which don't compare
+// as text: "…:00Z" sorts after "…:00.4Z". A check due on the second is due.
+func TestDueSecretChecksComparesTimes(t *testing.T) {
+	st, ctx := openChecks(t)
+	due := time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)
+	if _, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), due); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.DueSecretChecks(ctx, due.Add(400*time.Millisecond))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("due = %d, %v; want the check due 400ms ago", len(got), err)
+	}
+}

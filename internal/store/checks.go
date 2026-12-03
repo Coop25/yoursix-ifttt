@@ -190,7 +190,7 @@ func (s *Store) DeleteSecretCheck(ctx context.Context, owner, name string) error
 // DueSecretChecks returns every owner's checks whose next run is at or
 // before now.
 func (s *Store) DueSecretChecks(ctx context.Context, now time.Time) ([]CheckView, error) {
-	return s.queryChecks(ctx, `SELECT `+checkCols+` FROM secret_checks WHERE next_at <= ? ORDER BY next_at`, stamp(now))
+	return s.queryChecks(ctx, `SELECT `+checkCols+` FROM secret_checks WHERE julianday(next_at) <= julianday(?) ORDER BY julianday(next_at)`, stamp(now))
 }
 
 func (s *Store) queryChecks(ctx context.Context, query string, args ...any) ([]CheckView, error) {
