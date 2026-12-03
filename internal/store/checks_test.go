@@ -263,3 +263,26 @@ func TestSavedActionUsedByCheck(t *testing.T) {
 		t.Fatalf("usedBy = %+v", got.UsedBy)
 	}
 }
+
+// A check removed and added again must not share a generation with the
+// old one, or a check of the old one still running could apply its result.
+func TestRecreatedCheckGetsNewGeneration(t *testing.T) {
+	st, ctx := openChecks(t)
+	first, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteSecretCheck(ctx, "u1", "API_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Generation == first.Generation {
+		t.Fatalf("re-created check reused generation %d", first.Generation)
+	}
+	if _, applied, err := st.RecordSecretCheck(ctx, "u1", "API_TOKEN", first.Generation, CheckOutcome{Result: ResultBadToken, Status: 401, At: time.Now()}); err != nil || applied {
+		t.Fatalf("the old check's result applied=%v err=%v", applied, err)
+	}
+}

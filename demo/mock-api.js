@@ -1204,7 +1204,7 @@
       const prev = s.check;
       s.check = { ...c, state: prev?.state || "unchecked", stateAt: prev?.stateAt, stateStatus: prev?.stateStatus || 0, stateError: prev?.stateError || "",
         lastResult: prev?.lastResult || "", lastAt: prev?.lastAt, lastStatus: prev?.lastStatus || 0, lastError: prev?.lastError || "", lastEventRow: prev?.lastEventRow,
-        nextAt: iso(now() + c.intervalSeconds * 1000), generation: (prev?.generation ?? -1) + 1 };
+        nextAt: iso(now() + c.intervalSeconds * 1000), generation: prev ? prev.generation + 1 : now() }; // a new check never reuses an old one's generation
       runCheck(name, "check saved");
       return json(200, checkView(s.check, name));
     }],

@@ -144,13 +144,16 @@ func (s *Store) PutSecretCheck(ctx context.Context, owner, name string, c rules.
 			return ErrNotFound
 		}
 		ts := now()
+		// A new check starts from a generation no earlier check of this
+		// secret had (it may have been removed while a check of it ran);
+		// an update counts up from its own.
 		_, err := q.ExecContext(ctx,
-			`INSERT INTO secret_checks (owner_id, name, interval_seconds, request_id, params_json, bad_statuses_json, on_invalid_json, next_at, created_at, updated_at)
-			 VALUES (?,?,?,?,?,?,?,?,?,?)
+			`INSERT INTO secret_checks (owner_id, name, interval_seconds, request_id, params_json, bad_statuses_json, on_invalid_json, next_at, generation, created_at, updated_at)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?)
 			 ON CONFLICT(owner_id, name) DO UPDATE SET interval_seconds=excluded.interval_seconds, request_id=excluded.request_id,
 			   params_json=excluded.params_json, bad_statuses_json=excluded.bad_statuses_json, on_invalid_json=excluded.on_invalid_json,
 			   next_at=excluded.next_at, generation=generation+1, updated_at=excluded.updated_at`,
-			owner, name, c.IntervalSeconds, c.RequestID, string(params), string(statuses), string(onInv), stamp(next), ts, ts)
+			owner, name, c.IntervalSeconds, c.RequestID, string(params), string(statuses), string(onInv), stamp(next), time.Now().UnixNano(), ts, ts)
 		return err
 	})
 	if err != nil {
