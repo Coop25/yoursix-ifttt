@@ -259,25 +259,29 @@ func (s *Store) SetRunNote(ctx context.Context, runID int64, note string) error 
 }
 
 // checkUsers adds the saved actions each check uses (its own and its
-// on-invalid ones) to out, as "Check on NAME".
+// on-invalid ones) to out. Everyone can see what uses a saved action, but
+// secret names are private to their owner, so a check is named by whose it
+// is ("a secret check by alice"), which says whom to ask, not by its secret.
 func checkUsers(ctx context.Context, q querier, out map[int64][]RuleRef) error {
-	rows, err := q.QueryContext(ctx, `SELECT name, request_id, on_invalid_json FROM secret_checks ORDER BY name`)
+	rows, err := q.QueryContext(ctx,
+		`SELECT c.request_id, c.on_invalid_json, COALESCE(NULLIF(s.owner_name, ''), c.owner_id)
+		 FROM secret_checks c JOIN secrets s ON s.owner_id = c.owner_id AND s.name = c.name ORDER BY c.owner_id, c.name`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			name  string
 			id    int64
 			onInv string
+			owner string
 		)
-		if err := rows.Scan(&name, &id, &onInv); err != nil {
+		if err := rows.Scan(&id, &onInv, &owner); err != nil {
 			return err
 		}
 		var acts []rules.Action
 		_ = json.Unmarshal([]byte(onInv), &acts)
-		ref := RuleRef{Name: "Check on " + name, Kind: RefKindCheck}
+		ref := RuleRef{Name: "a secret check by " + owner, Kind: RefKindCheck}
 		seen := map[int64]bool{id: true}
 		out[id] = append(out[id], ref)
 		for _, a := range acts {

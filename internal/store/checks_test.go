@@ -252,14 +252,14 @@ func TestSavedActionUsedByCheck(t *testing.T) {
 	}
 	err = st.DeleteRequest(ctx, sr.ID, by)
 	var inUse ErrInUse
-	if !errors.As(err, &inUse) || !strings.Contains(err.Error(), "secret check") {
+	if !errors.As(err, &inUse) || !strings.Contains(err.Error(), "secret check") || strings.Contains(err.Error(), "API_TOKEN") {
 		t.Fatalf("delete in use: %v", err)
 	}
 	got, err := st.GetRequest(ctx, sr.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(got.UsedBy, func(r RuleRef) bool { return r.Name == "Check on API_TOKEN" && r.Kind == RefKindCheck }) {
+	if !slices.ContainsFunc(got.UsedBy, func(r RuleRef) bool { return r.Name == "a secret check by alice" && r.Kind == RefKindCheck }) {
 		t.Fatalf("usedBy = %+v", got.UsedBy)
 	}
 }
