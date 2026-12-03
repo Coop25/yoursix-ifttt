@@ -74,7 +74,11 @@
       $(".rev-head", edited).click();
       await wait(500);
     },
-    async secrets() { showTab("secrets"); await wait(500); },
+    async secrets() {
+      showTab("secrets");
+      // The seeded checks: the home hub token is valid, the vendor one expired.
+      await until(() => $$("#secrets-body .badge.ok").length && $$("#secrets-body .badge.failed").length);
+    },
     async setup() { showTab("setup"); await wait(500); },
   };
 
