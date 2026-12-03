@@ -224,14 +224,11 @@ func (s *Store) SetSecretCheckNext(ctx context.Context, owner, name string, gen 
 
 // RecordSecretCheck saves a check's outcome and moves the state: passed →
 // valid, bad token → invalid, couldn't check → unchanged. It writes nothing
-// (applied false) when the check is gone or its generation is no longer
-// gen. before is the state the secret was in.
+// (applied false) when the check's generation is no longer gen, and returns
+// ErrNotFound when the check is gone. before is the state the secret was in.
 func (s *Store) RecordSecretCheck(ctx context.Context, owner, name string, gen int64, o CheckOutcome) (before string, applied bool, err error) {
 	err = s.inTx(ctx, func(q querier) error {
 		c, err := getSecretCheck(ctx, q, owner, name)
-		if errors.Is(err, ErrNotFound) {
-			return nil
-		}
 		if err != nil {
 			return err
 		}

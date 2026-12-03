@@ -654,9 +654,11 @@
       }
       o.at = iso();
       const cur = secretCheck(name);
-      if (!cur || cur.generation !== gen) {
+      if (!cur) {
+        run.note = "Result discarded: the check was removed while it ran.";
+      } else if (cur.generation !== gen) {
         run.note = "Result discarded: the value or the check changed while it ran. Checking again.";
-        stale = !!cur;
+        stale = true;
       } else {
         const before = cur.state;
         Object.assign(cur, { lastResult: o.result, lastAt: o.at, lastStatus: o.status || 0, lastError: o.error || "", lastEventRow: e.id });

@@ -396,8 +396,8 @@ func TestCheckOfDeletedSecretStops(t *testing.T) {
 	}
 	h.release()
 	h.idle()
-	if runs := h.checkRuns(); len(runs) != 1 {
-		t.Fatalf("check runs = %d, want 1", len(runs))
+	if runs := h.checkRuns(); len(runs) != 1 || runs[0].Note != "Result discarded: the check was removed while it ran." {
+		t.Fatalf("check runs = %+v, want 1 saying it was removed", runs)
 	}
 	if h.hits.Load() != 1 {
 		t.Fatalf("checked a deleted secret again: hits=%d", h.hits.Load())

@@ -171,9 +171,10 @@ func TestRecordSecretCheckTransitions(t *testing.T) {
 	if get().State != CheckInvalid {
 		t.Fatal("stale result changed the state")
 	}
-	// A check that no longer exists records nothing.
-	if _, applied, err := st.RecordSecretCheck(ctx, "u1", "OTHER", 0, CheckOutcome{Result: ResultPassed, At: at}); err != nil || applied {
-		t.Fatalf("missing check applied=%v err=%v", applied, err)
+	// A check that no longer exists records nothing and says so, unlike a
+	// stale one (which is checked again).
+	if _, applied, err := st.RecordSecretCheck(ctx, "u1", "OTHER", 0, CheckOutcome{Result: ResultPassed, At: at}); !errors.Is(err, ErrNotFound) || applied {
+		t.Fatalf("missing check applied=%v err=%v, want ErrNotFound", applied, err)
 	}
 }
 

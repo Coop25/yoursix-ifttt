@@ -243,11 +243,12 @@ func (e *Engine) runCheck(k checkKey, reason string) (stale bool) {
 	before, applied, err := e.store.RecordSecretCheck(bg, k.owner, name, c.Generation, o)
 	var note string
 	switch {
+	case errors.Is(err, store.ErrNotFound):
+		note = "Result discarded: the check was removed while it ran."
 	case err != nil:
 		e.log.Error("save secret check result", "secret", name, "err", err)
 		note = "Couldn't save the result: " + err.Error()
 	case !applied:
-		// The check may have been deleted; the rerun finds out.
 		note = "Result discarded: the value or the check changed while it ran. Checking again."
 		stale = true
 	default:
