@@ -604,6 +604,7 @@
   // running at the time knows its result is stale.
   const checking = new Set(); // secrets being checked
   const suspected = {}; // when a rule step last started a check, per secret
+  let checkGen = 0; // like the store's counter: every change takes a new generation
   const secretCheck = (name) => S.secrets.find((s) => s.name === name)?.check;
   const sendsSecret = (sr, name) => (sr.request.type || "http") !== "delay" && JSON.stringify(sr.request).includes(`secret \\"${name}\\"`);
   function invalidSecretError(name) {
@@ -706,7 +707,7 @@
     const check = (name, requestId, hours, onInvalid = []) => {
       S.secrets.find((s) => s.name === name).check = {
         intervalSeconds: hours * 3600, requestId, params: {}, badStatuses: [400, 401, 403], onInvalid,
-        state: "unchecked", lastResult: "", lastStatus: 0, lastError: "", nextAt: iso(now() + hours * 3600e3), generation: 0,
+        state: "unchecked", lastResult: "", lastStatus: 0, lastError: "", nextAt: iso(now() + hours * 3600e3), generation: ++checkGen,
       };
     };
     check("HOME_HUB_TOKEN", hub.id, 6);
@@ -1175,7 +1176,7 @@
       // A new value makes the check's state unchecked and is checked now.
       if (s?.check) {
         Object.assign(s.check, { state: "unchecked", stateAt: undefined, stateStatus: 0, stateError: "" });
-        s.check.generation++;
+        s.check.generation = ++checkGen;
         runCheck(name, "value replaced");
       }
       return json(200, { name }); // the value is discarded, as on the real server it's write-only
@@ -1208,7 +1209,7 @@
       const prev = s.check;
       s.check = { ...c, state: prev?.state || "unchecked", stateAt: prev?.stateAt, stateStatus: prev?.stateStatus || 0, stateError: prev?.stateError || "",
         lastResult: prev?.lastResult || "", lastAt: prev?.lastAt, lastStatus: prev?.lastStatus || 0, lastError: prev?.lastError || "", lastEventRow: prev?.lastEventRow,
-        nextAt: iso(now() + c.intervalSeconds * 1000), generation: prev ? prev.generation + 1 : now() }; // a new check never reuses an old one's generation
+        nextAt: iso(now() + c.intervalSeconds * 1000), generation: ++checkGen };
       runCheck(name, "check saved");
       return json(200, checkView(s.check, name));
     }],

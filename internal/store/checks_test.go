@@ -326,3 +326,36 @@ func TestDueSecretChecksComparesTimes(t *testing.T) {
 		t.Fatalf("due = %d, %v; want the check due 400ms ago", len(got), err)
 	}
 }
+
+// Every change (new check, new settings, new value) takes a generation no
+// check has had, from a counter, not the clock: a coarse clock can repeat,
+// and an updated old check's generation can catch up with a new one's.
+func TestCheckGenerationsNeverRepeat(t *testing.T) {
+	st, ctx := openChecks(t)
+	seen := map[int64]bool{}
+	var last int64
+	take := func(what string, c CheckView) {
+		t.Helper()
+		if seen[c.Generation] || c.Generation <= last {
+			t.Fatalf("%s: generation %d after %d (seen before: %v)", what, c.Generation, last, seen[c.Generation])
+		}
+		seen[c.Generation], last = true, c.Generation
+	}
+	get := func() CheckView { c, _ := st.GetSecretCheck(ctx, "u1", "API_TOKEN"); return c }
+	for range 3 {
+		c, err := st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		take("new check", c)
+		c, _ = st.PutSecretCheck(ctx, "u1", "API_TOKEN", testCheck(), time.Now())
+		take("new settings", c)
+		if err := st.PutSecret(ctx, "u1", "alice", "API_TOKEN", []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+		take("new value", get())
+		if err := st.DeleteSecretCheck(ctx, "u1", "API_TOKEN"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

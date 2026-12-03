@@ -69,9 +69,13 @@ func (s *Store) PutSecret(ctx context.Context, ownerID, ownerName, name string, 
 			ownerID, ownerName, name, ciphertext, ts, ts); err != nil {
 			return err
 		}
-		_, err := q.ExecContext(ctx,
-			`UPDATE secret_checks SET state=?, state_at=NULL, state_status=0, state_error='', generation=generation+1 WHERE owner_id=? AND name=?`,
-			CheckUnchecked, ownerID, name)
+		gen, err := nextGeneration(ctx, q)
+		if err != nil {
+			return err
+		}
+		_, err = q.ExecContext(ctx,
+			`UPDATE secret_checks SET state=?, state_at=NULL, state_status=0, state_error='', generation=? WHERE owner_id=? AND name=?`,
+			CheckUnchecked, gen, ownerID, name)
 		return err
 	})
 }

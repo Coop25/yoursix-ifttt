@@ -36,7 +36,25 @@ CREATE TABLE IF NOT EXISTS secret_checks (
 	PRIMARY KEY (owner_id, name),
 	FOREIGN KEY (owner_id, name) REFERENCES secrets(owner_id, name) ON DELETE CASCADE
 );
+
+-- One counter for every check's generation (see nextGeneration).
+CREATE TABLE IF NOT EXISTS secret_check_generation (
+	id    INTEGER PRIMARY KEY CHECK (id = 1),
+	value INTEGER NOT NULL
+);
 `
+
+// nextGeneration takes the next value of the generation counter. Every
+// change to a check (new check, new settings, new value) takes one, so no
+// generation is ever handed out twice and a check that was running when its
+// check changed, or was removed and added again, can't match the new one.
+func nextGeneration(ctx context.Context, q querier) (int64, error) {
+	var v int64
+	err := q.QueryRowContext(ctx,
+		`INSERT INTO secret_check_generation (id, value) VALUES (1, (SELECT COALESCE(MAX(generation), 0) + 1 FROM secret_checks))
+		 ON CONFLICT(id) DO UPDATE SET value = value + 1 RETURNING value`).Scan(&v)
+	return v, err
+}
 
 // A secret check's run is recorded against a stored event with this topic
 // and code. Such events are never dispatched to rules or replayed.
@@ -144,16 +162,17 @@ func (s *Store) PutSecretCheck(ctx context.Context, owner, name string, c rules.
 			return ErrNotFound
 		}
 		ts := now()
-		// A new check starts from a generation no earlier check of this
-		// secret had (it may have been removed while a check of it ran);
-		// an update counts up from its own.
-		_, err := q.ExecContext(ctx,
+		gen, err := nextGeneration(ctx, q)
+		if err != nil {
+			return err
+		}
+		_, err = q.ExecContext(ctx,
 			`INSERT INTO secret_checks (owner_id, name, interval_seconds, request_id, params_json, bad_statuses_json, on_invalid_json, next_at, generation, created_at, updated_at)
 			 VALUES (?,?,?,?,?,?,?,?,?,?,?)
 			 ON CONFLICT(owner_id, name) DO UPDATE SET interval_seconds=excluded.interval_seconds, request_id=excluded.request_id,
 			   params_json=excluded.params_json, bad_statuses_json=excluded.bad_statuses_json, on_invalid_json=excluded.on_invalid_json,
-			   next_at=excluded.next_at, generation=generation+1, updated_at=excluded.updated_at`,
-			owner, name, c.IntervalSeconds, c.RequestID, string(params), string(statuses), string(onInv), stamp(next), time.Now().UnixNano(), ts, ts)
+			   next_at=excluded.next_at, generation=excluded.generation, updated_at=excluded.updated_at`,
+			owner, name, c.IntervalSeconds, c.RequestID, string(params), string(statuses), string(onInv), stamp(next), gen, ts, ts)
 		return err
 	})
 	if err != nil {
