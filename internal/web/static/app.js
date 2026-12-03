@@ -1924,7 +1924,15 @@ async function openCheckEditor(s, row) {
       onclick: async () => {
         const yes = await confirmDialog({ title: "Remove this check?", message: [h("code", {}, s.name), " won't be checked any more, and won't be marked invalid."], confirmLabel: "Remove check", danger: true });
         if (!yes) return;
-        await api("DELETE", `/api/secrets/${encodeURIComponent(s.name)}/check`);
+        try {
+          await api("DELETE", `/api/secrets/${encodeURIComponent(s.name)}/check`);
+        } catch (ex) {
+          // Already gone (removed in another tab) is what was wanted.
+          if (ex.status !== 404) {
+            msg.textContent = ex.message;
+            return;
+          }
+        }
         close();
         loadSecrets();
       },
