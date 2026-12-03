@@ -14,6 +14,8 @@ function h(tag, attrs, ...children) {
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "value") el.value = v;
     else if (k === "checked") el.checked = v;
+    // Through the CSSOM: the CSP (style-src 'self') blocks style attributes.
+    else if (k === "style") el.style.cssText = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
   for (const c of children.flat(Infinity)) {
@@ -235,10 +237,11 @@ function ruleCard(r) {
       scheduleBadge(r.scheduleId),
       r.onFailure?.length ? h("span.badge", { title: "Runs extra actions when a step fails" }, "handles failures") : null,
       h("span.muted.small", { title: fmtTime(r.lastFiredAt) }, `fired ${ago(r.lastFiredAt)}`),
-      admin ? h("button.btn.small", { onclick: () => testRule(r) }, "Test") : null,
-      h("button.btn.small", { onclick: () => showHistory("rule", r.id, r.name) }, "History"),
-      admin ? h("button.btn.small", { onclick: () => openEditor(r) }, "Edit") : null,
-      admin ? h("button.btn.small.danger", { onclick: () => deleteRule(r) }, "Delete") : null,
+      h("div.card-actions", {},
+        admin ? h("button.btn.small", { onclick: () => testRule(r) }, "Test") : null,
+        h("button.btn.small", { onclick: () => showHistory("rule", r.id, r.name) }, "History"),
+        admin ? h("button.btn.small", { onclick: () => openEditor(r) }, "Edit") : null,
+        admin ? h("button.btn.small.danger", { onclick: () => deleteRule(r) }, "Delete") : null),
     ),
     active.length ? h("div.rule-activity", { "aria-live": "polite" }, active.map((run) => runProgress(run))) : null,
     h("p.summary", {}, triggerSummary(r.trigger)),
@@ -348,12 +351,12 @@ function renderSteps(steps) {
   const firstFailureStep = steps.findIndex((s) => s.onFailure);
   return h("div", {}, steps.map((s, i) => [
     i === firstFailureStep ? h("div.step-group", {}, "If anything fails") : null,
-    h("div.step" + (s.skipped ? "" : s.ok ? ".ok" : ".bad"), {},
-      h("div", {}, h("strong", {}, `${s.index + 1}. ${s.name || ACTION_LABELS[s.type] || s.type}`), " ",
+    h("div.step" + (s.skipped ? ".skipped" : s.ok ? ".ok" : ".bad"), {},
+      h("div.step-title", {}, h("strong", {}, `${s.index + 1}. ${s.name || ACTION_LABELS[s.type] || s.type}`), " ",
         s.skipped ? h("span.badge", {}, "skipped") : h(`span.badge.${s.ok ? "ok" : "failed"}`, {}, s.ok ? "ok" : "failed"),
         s.status ? h("span.badge", {}, `HTTP ${s.status}`) : null,
-        s.skipped ? null : h("span.muted.small", {}, ` ${s.durationMs || 0} ms`)),
-      s.target ? h("div.muted.small", {}, s.target) : null,
+        s.skipped ? null : h("span.muted.small.step-time", {}, ` ${s.durationMs || 0} ms`)),
+      s.target ? h("div.muted.small.step-target", {}, s.target) : null,
       s.error ? h("div.error", {}, s.error) : null,
       s.response ? h("pre", {}, s.response) : null,
       s.watch ? watchDetail(s.watch) : null,
@@ -1651,7 +1654,7 @@ async function fillEventDetail(row, id) {
   const ev = await api("GET", `/api/events/${id}`);
   stampEvent(ev);
   const cell = h("td", { colspan: 5 },
-    ev.runs.map((r) => h("div", {},
+    ev.runs.map((r) => h("div.run", {},
       h("h3", {}, r.ruleName, " ", h(`span.badge.${r.status}`, {}, r.status)),
       skipReason[r.status] ? h("p.muted", {}, skipReason[r.status]) : [
         r.status === "running" ? runProgress(r) : null,
@@ -1974,10 +1977,11 @@ function requestCard(sr) {
       h("span.badge.type", {}, ACTION_LABELS[req.type || "http"]),
       req.auth ? h("span.badge", {}, `${req.auth} auth`) : null,
       usesSecrets ? h("span.badge", { title: "Uses secrets: only rules of the admin who saved it can use it" }, "uses secrets") : null,
-      admin ? h("button.btn.small", { onclick: () => testRequest(sr) }, "Test") : null,
-      h("button.btn.small", { onclick: () => showHistory("action", sr.id, sr.name) }, "History"),
-      admin ? h("button.btn.small", { onclick: () => openRequestEditor(sr) }, "Edit") : null,
-      admin ? h("button.btn.small.danger", { onclick: () => deleteRequest(sr) }, "Delete") : null,
+      h("div.card-actions", {},
+        admin ? h("button.btn.small", { onclick: () => testRequest(sr) }, "Test") : null,
+        h("button.btn.small", { onclick: () => showHistory("action", sr.id, sr.name) }, "History"),
+        admin ? h("button.btn.small", { onclick: () => openRequestEditor(sr) }, "Edit") : null,
+        admin ? h("button.btn.small.danger", { onclick: () => deleteRequest(sr) }, "Delete") : null),
     ),
     sr.description ? h("p.summary", {}, sr.description) : null,
     h("p.request-line", {}, savedActionLine(sr)),
@@ -2489,9 +2493,10 @@ function scheduleCard(s) {
       h("h3", {}, s.name),
       h(`span.badge.${on ? "ok" : "offhours"}`, {}, on ? "open now" : "closed now"),
       h("span.badge", { title: s.timezone }, tzLabel(s.timezone)),
-      h("button.btn.small", { onclick: () => showHistory("schedule", s.id, s.name) }, "History"),
-      admin ? h("button.btn.small", { onclick: () => openScheduleEditor(s) }, "Edit") : null,
-      admin ? h("button.btn.small.danger", { onclick: () => deleteSchedule(s) }, "Delete") : null,
+      h("div.card-actions", {},
+        h("button.btn.small", { onclick: () => showHistory("schedule", s.id, s.name) }, "History"),
+        admin ? h("button.btn.small", { onclick: () => openScheduleEditor(s) }, "Edit") : null,
+        admin ? h("button.btn.small.danger", { onclick: () => deleteSchedule(s) }, "Delete") : null),
     ),
     s.description ? h("p.summary", {}, s.description) : null,
     h("ul.windows-list", {}, s.windows.map((w) => h("li", {}, windowSummary(w)))),
