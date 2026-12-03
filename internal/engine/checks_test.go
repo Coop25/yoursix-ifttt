@@ -307,14 +307,30 @@ func TestInvalidSecretFailsRuleStepWithoutSending(t *testing.T) {
 	}
 }
 
+// The rule's steps get 401 but the check passes, so the secret stays valid
+// and every step reports a bad status: only the 5-minute limit stops a
+// check per step. Concurrent runs first, then more after the check is done.
 func TestSuspectStartsOneCheck(t *testing.T) {
 	h := newCheckHarness(t)
 	r := h.ruleUsingSecret()
-	h.status.Store(401)
+	h.ruleStatus.Store(401)
+	ev := yoursix.Sample(yoursix.TopicDevice, "vmd")
+	ev.EventID = ""
+	raw, _ := json.Marshal(ev)
 	for range 3 {
-		h.fireAndWait(r.ID)
+		if _, err := h.eng.Dispatch(h.ctx, ev, raw, "test", false); err != nil {
+			t.Fatal(err)
+		}
 	}
+	waitFor(t, "the rule runs", func() bool { return h.eng.Running(r.ID) == 0 })
 	h.idle()
+	for range 2 {
+		h.fireAndWait(r.ID)
+		h.idle()
+	}
+	if c, _ := h.st.GetSecretCheck(h.ctx, "u1", "API_TOKEN"); c.State != store.CheckValid {
+		t.Fatalf("state %s, want valid (the check itself passes)", c.State)
+	}
 	runs := h.checkRuns()
 	if len(runs) != 1 {
 		t.Fatalf("check runs = %d, want 1", len(runs))
@@ -358,6 +374,11 @@ func TestStaleCheckDiscardedAndRerun(t *testing.T) {
 	}
 	if runs[0].Note != "Result discarded: the value or the check changed while it ran. Checking again." {
 		t.Fatalf("first note = %q", runs[0].Note)
+	}
+	// The stale check really got a bad token, which must not have counted:
+	// no invalid state in between, no alert.
+	if len(runs[0].Steps) == 0 || runs[0].Steps[0].Status != 401 || len(runs[0].Steps) != 1 {
+		t.Fatalf("stale run steps = %+v, want one step with HTTP 401 and no alert", runs[0].Steps)
 	}
 	c, _ := h.st.GetSecretCheck(h.ctx, "u1", "API_TOKEN")
 	if c.State != store.CheckValid || h.alerts.Load() != 0 {
@@ -468,6 +489,31 @@ func TestFailedAlertIsNoted(t *testing.T) {
 		t.Fatalf("state %s", c.State)
 	}
 	if note := h.lastNote(); !strings.HasPrefix(note, "Marked API_TOKEN invalid (HTTP 401).") || !strings.Contains(note, "Alert failed: discord returned 500") {
+		t.Fatalf("note = %q", note)
+	}
+}
+
+// Another admin re-saving the check's saved action makes it theirs; the
+// runner then won't send the owner's secret with it. That's "couldn't
+// check": nothing sent, the state kept, no alert.
+func TestCheckOfActionResavedByAnotherAdmin(t *testing.T) {
+	h := newCheckHarness(t)
+	h.check(ReasonCheckNow)
+	sr, err := h.st.GetRequest(h.ctx, h.reqID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr.Description = "edited by bob"
+	if _, err := h.st.UpdateRequest(h.ctx, sr.SavedRequest, store.Editor{ID: "u2", Name: "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	h.status.Store(401)
+	before := h.hits.Load()
+	c := h.check(ReasonCheckNow)
+	if c.State != store.CheckValid || c.LastResult != store.ResultCouldntCheck || h.hits.Load() != before || h.alerts.Load() != 0 {
+		t.Fatalf("after bob's save: %+v hits %d→%d alerts=%d", c, before, h.hits.Load(), h.alerts.Load())
+	}
+	if note := h.lastNote(); !strings.HasPrefix(note, "Couldn't check: ") || !strings.HasSuffix(note, "API_TOKEN unchanged.") {
 		t.Fatalf("note = %q", note)
 	}
 }
